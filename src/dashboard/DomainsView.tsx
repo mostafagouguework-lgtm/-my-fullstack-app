@@ -246,7 +246,14 @@ export function DomainsView({
               {dom.verificationStatus === 'verified' && (
                 <div className="inline-flex items-center gap-2 text-[13px] text-[#166534]">
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>DNS ownership and routing records verified.</span>
+                  <span>Platform ownership and routing records verified.</span>
+                </div>
+              )}
+
+              {!!dom.cloudflareVerificationErrors?.length && (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-[12.5px] text-amber-900 space-y-1">
+                  <div className="font-medium">Cloudflare validation details</div>
+                  {dom.cloudflareVerificationErrors.map((message, index) => <p key={index}>{message}</p>)}
                 </div>
               )}
 
@@ -255,8 +262,8 @@ export function DomainsView({
                   <thead className="text-[#5D5B66] border-b border-[#141123]/8">
                     <tr>
                       <th className="py-2 font-medium w-20">Type</th>
-                      <th className="py-2 font-medium">Host / Name</th>
-                      <th className="py-2 font-medium">Value</th>
+                      <th className="py-2 font-medium">DNS name / HTTP URL</th>
+                      <th className="py-2 font-medium">Value / HTTP response</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#141123]/6 font-mono-data">
