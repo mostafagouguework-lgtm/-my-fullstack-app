@@ -20,6 +20,10 @@ interface Env {
   DB: D1Database;
   SITES: R2Bucket;
   ASSETS: AssetBinding;
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+  APP_URL?: string;
+  ADMIN_PASSCODE_SHA256?: string;
 }
 
 interface PublishedFileRow {
@@ -112,7 +116,7 @@ async function servePublishedSite(request: Request, env: Env, slug: string, rawP
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const authResponse = await handleAuthRequest(request, env.DB);
+    const authResponse = await handleAuthRequest(request, env);
     if (authResponse) return authResponse;
     const deploymentResponse = await handleDeploymentRequest(request, env);
     if (deploymentResponse) return deploymentResponse;
