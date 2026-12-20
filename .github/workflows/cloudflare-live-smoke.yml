@@ -45,6 +45,7 @@ jobs:
               -e "s/bucket_name = \"gog-deploy-sites\"/bucket_name = \"$BUCKET\"/" \
               wrangler.toml > wrangler.staging.toml
           sed -i "1i account_id = \"$ACCOUNT_ID\"" wrangler.staging.toml
+          echo "workers_dev = true" >> wrangler.staging.toml
       - name: Apply migrations to the dedicated staging D1 database
         env:
           DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
