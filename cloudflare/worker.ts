@@ -1,10 +1,6 @@
-interface D1Result<T> { results?: T[]; success?: boolean; }
-interface D1Statement {
-  bind(...values: unknown[]): D1Statement;
-  first<T = Record<string, unknown>>(): Promise<T | null>;
-  all<T = Record<string, unknown>>(): Promise<D1Result<T>>;
-}
-interface D1Database { prepare(query: string): D1Statement; }
+import type { D1Database } from "./db";
+import { handleAuthRequest } from "./auth";
+
 interface R2ObjectBody {
   body: ReadableStream<Uint8Array>;
   httpMetadata?: { contentType?: string; cacheControl?: string };
@@ -111,6 +107,8 @@ async function servePublishedSite(request: Request, env: Env, slug: string, rawP
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const authResponse = await handleAuthRequest(request, env.DB);
+    if (authResponse) return authResponse;
     const url = new URL(request.url);
     const versionMatch = url.pathname.match(/^\/sites\/([a-z0-9-]+)\/v\/(\d+)(?:\/(.*))?$/i);
     if (versionMatch) {
