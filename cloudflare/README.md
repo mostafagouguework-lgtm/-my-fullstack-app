@@ -40,6 +40,19 @@ The Worker verifies the legacy Express `scrypt:<salt-hex>:<digest-hex>` format u
 
 New Worker accounts use PBKDF2-SHA256. Password-reset tokens are random, stored as SHA-256 hashes, expire after 30 minutes and can be used once. A successful reset revokes all sessions for that account.
 
+### Importing existing Express accounts and passwords
+
+The local helper `scripts/migrate-express-users-to-d1.mjs` converts the legacy `data/db.json` user records and plan records into an idempotent D1 SQL file. It preserves supported `scrypt` hashes (so the first successful Worker login upgrades them to PBKDF2-SHA256) and already-modern PBKDF2 hashes. It does not upload or read the source file remotely.
+
+Run it locally from the repository root:
+
+```sh
+node scripts/migrate-express-users-to-d1.mjs ./data/db.json ./express-users-import.sql
+npx wrangler d1 execute gog-deploy --remote --file=./express-users-import.sql
+```
+
+Run the SQL against a dedicated staging D1 database first by selecting that database name explicitly. The export contains account emails and password hashes, is created with owner-only file permissions, refuses to overwrite an existing file, and is ignored by Git. Keep it private and securely delete it after migration. Existing sessions and one-time tokens are deliberately not imported; everyone must sign in again. This helper migrates accounts and plan records only; it does not move project ZIPs or published site files from the old local filesystem.
+
 ### Email verification and recovery
 
 Email is delivered through the Resend HTTP API. Configure Worker secrets `RESEND_API_KEY` and `EMAIL_FROM`, and set `APP_URL` to the public dashboard origin. Verify the sender domain in Resend before expecting delivery.
