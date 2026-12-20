@@ -16,8 +16,7 @@ interface AuthContextValue {
     email: string,
     password: string
   ) => Promise<{ user: PublicUser; verificationTokenPreview?: string }>;
-  claimAdmin: (displayName: string, email: string, password: string) => Promise<PublicUser>;
-  loginWithAdminPasscode: (passcode: string, email?: string) => Promise<PublicUser>;
+  claimAdmin: (passcode: string) => Promise<void>;
   logout: () => Promise<void>;
   setUser: (user: PublicUser) => void;
 }
@@ -99,40 +98,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const claimAdmin = useCallback(
-    async (displayName: string, email: string, password: string) => {
-      const res = await apiFetch<{
-        user: PublicUser;
-        plan: PlanRecord;
-        sessionToken: string;
-      }>('/api/auth/claim-admin', {
+    async (passcode: string) => {
+      await apiFetch<{ ok: boolean; message: string }>('/api/auth/claim-admin', {
         method: 'POST',
-        body: JSON.stringify({ displayName, email, password }),
+        body: JSON.stringify({ passcode }),
       });
-      setMemorySessionToken(res.sessionToken);
-      setUser(res.user);
-      setPlan(res.plan);
-      void refreshConfig();
-      return res.user;
+      await Promise.all([refreshAuth(), refreshConfig()]);
     },
-    [refreshConfig]
-  );
-
-  const loginWithAdminPasscode = useCallback(
-    async (passcode: string, email?: string) => {
-      const res = await apiFetch<{
-        user: PublicUser;
-        plan: PlanRecord;
-        sessionToken: string;
-      }>('/api/auth/admin-passcode', {
-        method: 'POST',
-        body: JSON.stringify({ passcode, email }),
-      });
-      setMemorySessionToken(res.sessionToken);
-      setUser(res.user);
-      setPlan(res.plan);
-      return res.user;
-    },
-    []
+    [refreshAuth, refreshConfig]
   );
 
   const logout = useCallback(async () => {
@@ -160,7 +133,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         register,
         claimAdmin,
-        loginWithAdminPasscode,
         logout,
         setUser,
       }}
