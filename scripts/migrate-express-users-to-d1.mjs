@@ -45,9 +45,14 @@ const importedPlanIds = new Set((Array.isArray(legacy.plans) ? legacy.plans : []
 for (const id of ["plan_free","plan_pro","plan_business"]) importedPlanIds.add(id);
 
 let imported = 0;
+const seenIds = new Set();
+const seenEmails = new Set();
 for (const user of legacy.users) {
   const id = requiredString(user.id, "user.id", 128);
   const email = requiredString(user.email, "user.email", 160).toLowerCase();
+  if (seenIds.has(id) || seenEmails.has(email)) throw new Error("Duplicate legacy user ID or email: " + email + ".");
+  seenIds.add(id);
+  seenEmails.add(email);
   const role = user.role === "admin" ? "admin" : user.role === "user" ? "user" : null;
   const status = user.status === "suspended" ? "suspended" : user.status === "active" ? "active" : null;
   if (!role || !status) throw new Error("Unsupported role/status for legacy user " + id + ".");
