@@ -76,21 +76,22 @@ export async function claimNextDeploymentJob(
 export async function extendDeploymentLease(
   db: D1Database,
   jobId: string,
+  expectedAttempts: number,
   leaseSeconds = 180
 ): Promise<boolean> {
   const now = new Date().toISOString();
   const result = await db.prepare(
-    "UPDATE deployment_jobs SET lease_expires_at = ?, updated_at = ? WHERE id = ? AND status = 'processing' AND lease_expires_at > ?"
-  ).bind(isoAfter(Math.max(30, Math.min(leaseSeconds, 900))), now, jobId, now).run();
+    "UPDATE deployment_jobs SET lease_expires_at = ?, updated_at = ? WHERE id = ? AND status = 'processing' AND attempts = ? AND lease_expires_at > ?"
+  ).bind(isoAfter(Math.max(30, Math.min(leaseSeconds, 900))), now, jobId, expectedAttempts, now).run();
   return (result.meta?.changes ?? 0) === 1;
 }
 
 /** Mark a successfully completed job; safe to call only for a leased job. */
-export async function completeDeploymentJob(db: D1Database, jobId: string): Promise<boolean> {
+export async function completeDeploymentJob(db: D1Database, jobId: string, expectedAttempts: number): Promise<boolean> {
   const now = new Date().toISOString();
   const result = await db.prepare(
-    "UPDATE deployment_jobs SET status = 'completed', lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing'"
-  ).bind(now, jobId).run();
+    "UPDATE deployment_jobs SET status = 'completed', lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing' AND attempts = ? AND lease_expires_at > ?"
+  ).bind(now, jobId, expectedAttempts, now).run();
   return (result.meta?.changes ?? 0) === 1;
 }
 
@@ -99,26 +100,27 @@ export async function failDeploymentJob(
   db: D1Database,
   jobId: string,
   errorMessage: string,
+  expectedAttempts: number,
   maxAttempts = 5
 ): Promise<"requeued" | "failed" | "not_owned"> {
   const now = new Date().toISOString();
   const job = await db.prepare(
-    "SELECT attempts FROM deployment_jobs WHERE id = ? AND status = 'processing' LIMIT 1"
-  ).bind(jobId).first<{ attempts: number }>();
+    "SELECT attempts FROM deployment_jobs WHERE id = ? AND status = 'processing' AND attempts = ? LIMIT 1"
+  ).bind(jobId, expectedAttempts).first<{ attempts: number }>();
   if (!job) return "not_owned";
 
   if (job.attempts >= Math.max(1, maxAttempts)) {
     const result = await db.prepare(
-      "UPDATE deployment_jobs SET status = 'failed', last_error = ?, lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing'"
-    ).bind(errorMessage.slice(0, 1000), now, jobId).run();
+      "UPDATE deployment_jobs SET status = 'failed', last_error = ?, lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing' AND attempts = ?"
+    ).bind(errorMessage.slice(0, 1000), now, jobId, expectedAttempts).run();
     return (result.meta?.changes ?? 0) === 1 ? "failed" : "not_owned";
   }
 
   const delaySeconds = Math.min(300, 5 * (2 ** Math.max(0, job.attempts - 1)));
   const availableAt = isoAfter(delaySeconds);
   const result = await db.prepare(
-    "UPDATE deployment_jobs SET status = 'queued', last_error = ?, available_at = ?, lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing'"
-  ).bind(errorMessage.slice(0, 1000), availableAt, now, jobId).run();
+    "UPDATE deployment_jobs SET status = 'queued', last_error = ?, available_at = ?, lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing' AND attempts = ?"
+  ).bind(errorMessage.slice(0, 1000), availableAt, now, jobId, expectedAttempts).run();
   return (result.meta?.changes ?? 0) === 1 ? "requeued" : "not_owned";
 }
 
