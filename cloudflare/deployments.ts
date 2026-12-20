@@ -1,0 +1,288 @@
+import JSZip from "jszip";
+import type { D1Database } from "./db";
+import { getSessionUser, type AuthUser } from "./auth";
+import {
+  claimNextDeploymentJob, completeDeploymentJob, failDeploymentJob,
+  extendDeploymentLease, type DeploymentJob,
+} from "./deployment-queue";
+
+interface R2ObjectBody {
+  body: ReadableStream<Uint8Array>;
+  size: number;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+interface R2Bucket {
+  get(key: string): Promise<R2ObjectBody | null>;
+  put(key: string, value: ArrayBuffer | ArrayBufferView | ReadableStream, options?: { httpMetadata?: { contentType?: string; cacheControl?: string } }): Promise<unknown>;
+  delete(key: string | string[]): Promise<void>;
+}
+interface Env { DB: D1Database; SITES: R2Bucket; }
+
+interface ProjectRow {
+  id: string; user_id: string; slug: string; production_deployment_id: string | null;
+  data_json: string; created_at: string; updated_at: string;
+}
+interface PlanData {
+  name?: string; projectLimit?: number; maxUploadBytes?: number; maxFilesPerDeployment?: number;
+  maxUploadBytesDefault?: number; storageLimitBytes?: number; deploymentLimitMonthly?: number;
+}
+interface DeploymentData {
+  publicUrl: string | null; versionUrl: string | null; sourceFileName: string;
+  sourceArchiveBytes: number; fileCount: number; storageSize: number;
+  errorMessage: string | null; logs: Array<{timestamp:string;level:string;stage:string;message:string}>;
+  createdAt: string; startedAt: string | null; publishedAt: string | null; finishedAt: string | null;
+}
+interface ValidFile { path: string; bytes: Uint8Array; contentType: string; }
+
+function response(data: unknown, status = 200, headers = new Headers()): Response {
+  headers.set("Content-Type", "application/json; charset=utf-8");
+  headers.set("Cache-Control", "no-store");
+  return new Response(JSON.stringify(data), { status, headers });
+}
+function id(prefix: string): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return prefix + "_" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+function slugify(value: string): string {
+  return value.toLowerCase().trim().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-").slice(0,48);
+}
+function validSlug(value: string): boolean {
+  return value.length >= 3 && value.length <= 48 &&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value) &&
+    !new Set(["www","api","admin","app","dashboard","sites","static","cdn","mail","auth","login","signup","register","support","health","assets"]).has(value);
+}
+function mime(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase() || "";
+  const types: Record<string,string> = {
+    html:"text/html; charset=utf-8", htm:"text/html; charset=utf-8", css:"text/css; charset=utf-8",
+    js:"text/javascript; charset=utf-8", mjs:"text/javascript; charset=utf-8", json:"application/json",
+    svg:"image/svg+xml", png:"image/png", jpg:"image/jpeg", jpeg:"image/jpeg", gif:"image/gif",
+    webp:"image/webp", ico:"image/x-icon", txt:"text/plain; charset=utf-8", xml:"application/xml",
+    pdf:"application/pdf", woff:"font/woff", woff2:"font/woff2", ttf:"font/ttf", otf:"font/otf",
+    mp4:"video/mp4", webm:"video/webm", mp3:"audio/mpeg", wasm:"application/wasm"
+  };
+  return types[ext] || "application/octet-stream";
+}
+function cleanZipPath(name: string): string | null {
+  if (!name || name.includes("\\") || name.includes("\0") || name.startsWith("/")) return null;
+  const parts = name.replace(/\\/g, "/").split("/").filter(Boolean);
+  if (parts.some(p => p === "." || p === ".." || p.includes(":"))) return null;
+  const normalized = parts.join("/");
+  if (!normalized || normalized.length > 500) return null;
+  const base = parts[parts.length - 1].toLowerCase();
+  if ([".env",".gitignore",".npmrc",".htaccess","wrangler.toml","package.json","package-lock.json"].includes(base)) return null;
+  if (/\.(php|phtml|phar|cgi|pl|py|rb|sh|bat|cmd|exe|dll|so|wasm-server)$/i.test(base)) return null;
+  return normalized;
+}
+
+async function extractArchive(bytes: ArrayBuffer, maxFiles: number, maxExpanded: number): Promise<ValidFile[]> {
+  const data = new Uint8Array(bytes);
+  if (data.length < 4 || data[0] !== 0x50 || data[1] !== 0x4b) throw new Error("Invalid ZIP archive.");
+  const zip = await JSZip.loadAsync(data, { checkCRC32: true });
+  const entries: Array<{ raw: string; file: JSZip.JSZipObject }> = [];
+  for (const [raw, file] of Object.entries(zip.files)) {
+    if (file.dir) continue;
+    const path = cleanZipPath(raw);
+    if (!path) throw new Error(`Unsafe or restricted path in ZIP: ${raw.slice(0,120)}`);
+    const unix = (file as unknown as { unixPermissions?: number }).unixPermissions;
+    if (typeof unix === "number" && (unix & 0o170000) === 0o120000) throw new Error("Symbolic links are not allowed in uploaded archives.");
+    entries.push({ raw, file });
+    if (entries.length > maxFiles) throw new Error(`Archive contains more than ${maxFiles} files.`);
+  }
+  if (!entries.length) throw new Error("The ZIP archive contains no website files.");
+  const rootIndex = entries.some(e => cleanZipPath(e.raw)?.toLowerCase() === "index.html");
+  let prefix = "";
+  if (!rootIndex) {
+    const roots = new Set(entries.map(e => cleanZipPath(e.raw)!.split("/")[0]));
+    if (roots.size === 1) {
+      const candidate = [...roots][0] + "/";
+      if (entries.some(e => cleanZipPath(e.raw)?.slice(candidate.length).toLowerCase() === "index.html")) prefix = candidate;
+    }
+  }
+  const output: ValidFile[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const entry of entries) {
+    const normalized = cleanZipPath(entry.raw)!;
+    const filePath = prefix ? normalized.slice(prefix.length) : normalized;
+    if (!filePath || seen.has(filePath)) continue;
+    seen.add(filePath);
+    const privateData = (entry.file as unknown as { _data?: { uncompressedSize?: number; compressedSize?: number } })._data;
+    if ((privateData?.uncompressedSize || 0) > maxExpanded) throw new Error(`File exceeds expanded-size limit: ${filePath}`);
+    if ((privateData?.uncompressedSize || 0) > 1024*1024 &&
+        (privateData!.uncompressedSize! / Math.max(1, privateData?.compressedSize || 1)) > 100) {
+      throw new Error(`Suspicious compression ratio in ${filePath}.`);
+    }
+    const content = await entry.file.async("uint8array");
+    total += content.byteLength;
+    if (total > maxExpanded) throw new Error("Expanded website exceeds the storage limit.");
+    output.push({ path: filePath, bytes: content, contentType: mime(filePath) });
+  }
+  if (!output.some(f => f.path === "index.html")) throw new Error("ZIP must contain index.html at its root (or inside one top-level folder).");
+  return output;
+}
+
+async function authenticated(request: Request, db: D1Database): Promise<AuthUser | null> {
+  const auth = request.headers.get("authorization") || "";
+  let token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!token) {
+    for (const part of (request.headers.get("cookie") || "").split(";")) {
+      const [key, ...rest] = part.trim().split("=");
+      if (key === "gog_session") {
+        try { token = decodeURIComponent(rest.join("=")); } catch { return null; }
+      }
+    }
+  }
+  return token ? getSessionUser(db, token) : null;
+}
+async function getPlan(db: D1Database, user: AuthUser): Promise<PlanData> {
+  const row = await db.prepare("SELECT data_json FROM plans WHERE id = ? LIMIT 1").bind(user.plan_id).first<{data_json:string}>();
+  try { return row ? JSON.parse(row.data_json) as PlanData : {}; } catch { return {}; }
+}
+
+export async function handleDeploymentRequest(request: Request, env: Env): Promise<Response | null> {
+  const url = new URL(request.url);
+  const createAndDeploy = url.pathname === "/api/projects/create-and-deploy" && request.method === "POST";
+  const deployMatch = url.pathname.match(/^\/api\/projects\/([^/]+)\/deploy$/);
+  if (!createAndDeploy && !(deployMatch && request.method === "POST")) return null;
+  const user = await authenticated(request, env.DB);
+  if (!user) return response({ error: "Authentication required. Please sign in." }, 401);
+  if (request.headers.get("origin") && new URL(request.headers.get("origin")!).host !== url.host) return response({error:"Request origin verification failed."},403);
+  let form: FormData;
+  try { form = await request.formData(); } catch { return response({error:"Expected multipart form data with an archive field."},400); }
+  const archive = form.get("archive");
+  if (!(archive instanceof File)) return response({error:"Please select a .zip archive to upload."},400);
+  const plan = await getPlan(env.DB,user);
+  const maxBytes = Math.min(100*1024*1024, Math.max(1, Number(plan.maxUploadBytes || 25*1024*1024)));
+  if (archive.size <= 0 || archive.size > maxBytes) return response({error:`Archive exceeds the upload limit of ${Math.round(maxBytes/1048576)} MB.`},413);
+  const monthStart = new Date();
+  monthStart.setUTCDate(1); monthStart.setUTCHours(0,0,0,0);
+  const monthly = await env.DB.prepare("SELECT COUNT(*) AS count FROM deployments WHERE user_id = ? AND created_at >= ?").bind(user.id,monthStart.toISOString()).first<{count:number}>();
+  const quota = Number(plan.deploymentLimitMonthly || 30);
+  if ((monthly?.count || 0) >= quota) return response({error:"Monthly deployment quota reached."},403);
+
+  let project: ProjectRow | null = null;
+  if (createAndDeploy) {
+    const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM projects WHERE user_id = ?").bind(user.id).first<{count:number}>();
+    if ((count?.count || 0) >= Number(plan.projectLimit || 1)) return response({error:"Project limit reached for this plan."},403);
+    const name = String(form.get("name") || "").trim();
+    const slug = slugify(String(form.get("slug") || name));
+    const description = String(form.get("description") || "").trim().slice(0,240);
+    if (name.length < 2 || name.length > 64 || !validSlug(slug)) return response({error:"Invalid project name or URL slug."},400);
+    const exists = await env.DB.prepare("SELECT id FROM projects WHERE slug = ? COLLATE NOCASE").bind(slug).first<{id:string}>();
+    if (exists) return response({error:"This project URL is already in use."},409);
+    const now = new Date().toISOString();
+    const projectId = id("prj");
+    const projectData = {name,description,spaFallback:form.get("spaFallback") !== "false",frameworkHint:"Processing..."};
+    await env.DB.prepare("INSERT INTO projects (id,user_id,slug,production_deployment_id,data_json,created_at,updated_at) VALUES (?,?,?,NULL,?,?,?)")
+      .bind(projectId,user.id,slug,JSON.stringify(projectData),now,now).run();
+    project = {id:projectId,user_id:user.id,slug,production_deployment_id:null,data_json:JSON.stringify(projectData),created_at:now,updated_at:now};
+  } else {
+    project = await env.DB.prepare("SELECT id,user_id,slug,production_deployment_id,data_json,created_at,updated_at FROM projects WHERE id = ? LIMIT 1")
+      .bind(deployMatch![1]).first<ProjectRow>();
+    if (!project || (project.user_id !== user.id && user.role !== "admin")) return response({error:"Project not found."},404);
+  }
+  const used = await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id = ?").bind(user.id).first<{bytes:number}>();
+  const expandedLimit = Math.min(Number(plan.storageLimitBytes || 100*1024*1024),100*1024*1024);
+  if ((used?.bytes || 0) >= expandedLimit) return response({error:"Your storage quota is full."},403);
+
+  let files: ValidFile[];
+  try { files = await extractArchive(await archive.arrayBuffer(),Math.min(5000,Number(plan.maxFilesPerDeployment || 1000)),Math.min(expandedLimit-(used?.bytes||0),100*1024*1024)); }
+  catch (error) { return response({error:error instanceof Error ? error.message : "ZIP validation failed."},400); }
+
+  const maxVersion = await env.DB.prepare("SELECT COALESCE(MAX(version),0) AS version FROM deployments WHERE project_id = ?").bind(project.id).first<{version:number}>();
+  const version = (maxVersion?.version || 0)+1;
+  const now = new Date().toISOString();
+  const deploymentId = id("dep");
+  const archiveKey = `archives/${user.id}/${deploymentId}.zip`;
+  const requestOrigin = url.origin;
+  const depData: DeploymentData = {
+    publicUrl:null,versionUrl:null,sourceFileName:archive.name.slice(0,180),sourceArchiveBytes:archive.size,
+    fileCount:0,storageSize:0,errorMessage:null,logs:[{timestamp:now,level:"info",stage:"queued",message:"Deployment accepted and queued for processing."}],
+    createdAt:now,startedAt:null,publishedAt:null,finishedAt:null
+  };
+  await env.SITES.put(archiveKey,await archive.arrayBuffer(),{httpMetadata:{contentType:"application/zip"}});
+  const jobId=id("job");
+  try {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO deployments (id,project_id,user_id,version,status,created_at,data_json) VALUES (?,?,?,?,?,?,?)")
+        .bind(deploymentId,project.id,user.id,version,"queued",now,JSON.stringify(depData)),
+      env.DB.prepare("INSERT INTO deployment_jobs (id,deployment_id,user_id,archive_object_key,request_origin,status,attempts,available_at,lease_expires_at,created_at,updated_at) VALUES (?,?,?,?,?,'queued',0,?,NULL,?,?)")
+        .bind(jobId,deploymentId,user.id,archiveKey,requestOrigin,now,now,now),
+      env.DB.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").bind(now,project.id)
+    ]);
+  } catch (error) {
+    await env.SITES.delete(archiveKey);
+    throw error;
+  }
+  const deployment = {id:deploymentId,projectId:project.id,userId:user.id,version,status:"queued",publicUrl:null,versionUrl:null,sourceFileName:archive.name,sourceArchiveBytes:archive.size,fileCount:0,storageSize:0,errorMessage:null,logs:depData.logs,createdAt:now,startedAt:null,publishedAt:null,finishedAt:null,rolledBackFromId:null};
+  return response(createAndDeploy ? {project:{id:project.id,userId:user.id,name:JSON.parse(project.data_json).name,slug:project.slug},deployment} : {deployment},202);
+}
+
+async function processOneJob(env: Env): Promise<void> {
+  const job = await claimNextDeploymentJob(env.DB,{leaseSeconds:240,maxAttempts:5});
+  if (!job) return;
+  const createdKeys: string[] = [];
+  try {
+    const archive = await env.SITES.get(job.archive_object_key);
+    if (!archive) throw new Error("Uploaded ZIP archive is missing from R2.");
+    const deployment = await env.DB.prepare("SELECT id,project_id,user_id,version,data_json FROM deployments WHERE id = ? LIMIT 1")
+      .bind(job.deployment_id).first<{id:string;project_id:string;user_id:string;version:number;data_json:string}>();
+    const project = await env.DB.prepare("SELECT slug,production_deployment_id,data_json FROM projects WHERE id = ? LIMIT 1")
+      .bind(deployment?.project_id || "").first<{slug:string;production_deployment_id:string|null;data_json:string}>();
+    if (!deployment || !project) throw new Error("Deployment or project record no longer exists.");
+    const planRow = await env.DB.prepare("SELECT data_json FROM plans p JOIN users u ON u.plan_id=p.id WHERE u.id=? LIMIT 1")
+      .bind(job.user_id).first<{data_json:string}>();
+    let plan: PlanData = {};
+    try { plan = planRow ? JSON.parse(planRow.data_json) as PlanData : {}; } catch {}
+    const maxExpanded = Math.min(Number(plan.storageLimitBytes || 100*1024*1024),100*1024*1024);
+    const files = await extractArchive(await archive.arrayBuffer(),Math.min(5000,Number(plan.maxFilesPerDeployment || 1000)),maxExpanded);
+    const total = files.reduce((sum,f)=>sum+f.bytes.byteLength,0);
+    const userUsage = await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id=?").bind(job.user_id).first<{bytes:number}>();
+    if ((userUsage?.bytes||0)+total > maxExpanded) throw new Error("Deployment exceeds the remaining account storage quota.");
+    await extendDeploymentLease(env.DB,job.id,240);
+    for (const file of files) {
+      const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/${file.path}`;
+      await env.SITES.put(key,file.bytes,{httpMetadata:{contentType:file.contentType,cacheControl:file.contentType.startsWith("text/html")?"no-cache":"public, max-age=3600"}});
+      createdKeys.push(key);
+    }
+    const now = new Date().toISOString();
+    const origin = job.request_origin.replace(/\/$/,"");
+    const publicUrl = `${origin}/sites/${project.slug}/`;
+    const versionUrl = `${origin}/sites/${project.slug}/v/${deployment.version}/`;
+    const oldData = JSON.parse(deployment.data_json) as DeploymentData;
+    const nextData = {...oldData,publicUrl,versionUrl,fileCount:files.length,storageSize:total,startedAt:oldData.startedAt||now,publishedAt:now,finishedAt:now,errorMessage:null,logs:[...(oldData.logs||[]),{timestamp:now,level:"success",stage:"published",message:`Published ${files.length} validated files to R2.`}]};
+    const statements = files.map(file => {
+      const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/${file.path}`;
+      return env.DB.prepare("INSERT INTO deployment_files (id,deployment_id,project_id,user_id,object_key,file_path,size,data_json) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(id("file"),deployment.id,deployment.project_id,job.user_id,key,file.path,file.bytes.byteLength,JSON.stringify({contentType:file.contentType}));
+    });
+    statements.push(env.DB.prepare("UPDATE deployments SET status='published',data_json=? WHERE id=? AND status IN ('queued','processing')").bind(JSON.stringify(nextData),deployment.id));
+    statements.push(env.DB.prepare("UPDATE projects SET production_deployment_id=?,updated_at=? WHERE id=?").bind(deployment.id,now,deployment.project_id));
+    statements.push(env.DB.prepare("UPDATE deployment_jobs SET status='completed',lease_expires_at=NULL,updated_at=? WHERE id=? AND status='processing'").bind(now,job.id));
+    const results = await env.DB.batch(statements);
+    if (results.slice(0,files.length).some(r => !r.success)) throw new Error("Could not save all deployment file records.");
+    if ((results[files.length+2]?.meta?.changes ?? 0) !== 1) throw new Error("Deployment lease was lost before publication could be committed.");
+    await env.SITES.delete(job.archive_object_key);
+  } catch (error) {
+    await env.SITES.delete(createdKeys);
+    await failDeploymentJob(env.DB,job.id,error instanceof Error ? error.message : "Unknown deployment processing error.");
+    const message = error instanceof Error ? error.message : "Deployment failed.";
+    const now = new Date().toISOString();
+    const row = await env.DB.prepare("SELECT data_json FROM deployments WHERE id=?").bind(job.deployment_id).first<{data_json:string}>();
+    if (row) {
+      try {
+        const data=JSON.parse(row.data_json) as DeploymentData;
+        data.errorMessage=message.slice(0,1000);
+        data.finishedAt=now;
+        data.logs=[...(data.logs||[]),{timestamp:now,level:"error",stage:"failed",message:message.slice(0,500)}];
+        await env.DB.prepare("UPDATE deployments SET status=CASE WHEN (SELECT status FROM deployment_jobs WHERE id=?)='failed' THEN 'failed' ELSE 'queued' END,data_json=? WHERE id=?")
+          .bind(job.id,JSON.stringify(data),job.deployment_id).run();
+      } catch {}
+    }
+  }
+}
+
+export async function runDeploymentQueue(env: Env): Promise<void> {
+  await processOneJob(env);
+}
