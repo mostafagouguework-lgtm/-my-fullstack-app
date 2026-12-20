@@ -4,6 +4,7 @@ import { handleDeploymentRequest, runDeploymentQueue } from "./deployments";
 
 interface R2ObjectBody {
   body: ReadableStream<Uint8Array>;
+  arrayBuffer(): Promise<ArrayBuffer>;
   httpMetadata?: { contentType?: string; cacheControl?: string };
   size: number;
 }
