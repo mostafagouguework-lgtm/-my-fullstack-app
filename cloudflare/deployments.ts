@@ -214,12 +214,14 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
   const used = await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id = ?").bind(user.id).first<{bytes:number}>();
   const expandedLimit = Math.min(Number(plan.storageLimitBytes || 100*1024*1024),100*1024*1024);
   if ((used?.bytes || 0) >= expandedLimit) return response({error:"Your storage quota is full."},403);
-
-  let files: ValidFile[];
-  try { files = await extractArchive(await archive.arrayBuffer(),Math.min(5000,Number(plan.maxFilesPerDeployment || 1000)),Math.min(expandedLimit-(used?.bytes||0),100*1024*1024)); }
-  catch (error) {
+  // ZIP decompression runs in the scheduled consumer, not in the upload request.
+  // This keeps request CPU bounded; the consumer performs full path, symlink,
+  // file-count, CRC, compression-ratio and expanded-size validation.
+  const archiveBytes = await archive.arrayBuffer();
+  const signature = new Uint8Array(archiveBytes,0,Math.min(4,archiveBytes.byteLength));
+  if (signature.length < 4 || signature[0] !== 0x50 || signature[1] !== 0x4b) {
     if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
-    return response({error:error instanceof Error ? error.message : "ZIP validation failed."},400);
+    return response({error:"Invalid ZIP archive."},400);
   }
 
   const maxVersion = await env.DB.prepare("SELECT COALESCE(MAX(version),0) AS version FROM deployments WHERE project_id = ?").bind(project.id).first<{version:number}>();
@@ -233,7 +235,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     fileCount:0,storageSize:0,errorMessage:null,logs:[{timestamp:now,level:"info",stage:"queued",message:"Deployment accepted and queued for processing."}],
     createdAt:now,startedAt:null,publishedAt:null,finishedAt:null
   };
-  await env.SITES.put(archiveKey,await archive.arrayBuffer(),{httpMetadata:{contentType:"application/zip"}});
+  await env.SITES.put(archiveKey,archiveBytes,{httpMetadata:{contentType:"application/zip"}});
   const jobId=id("job");
   try {
     await env.DB.batch([
@@ -286,6 +288,8 @@ async function processOneJob(env: Env): Promise<void> {
     const versionUrl = `${origin}/sites/${project.slug}/v/${deployment.version}/`;
     const oldData = JSON.parse(deployment.data_json) as DeploymentData;
     const nextData = {...oldData,publicUrl,versionUrl,fileCount:files.length,storageSize:total,startedAt:oldData.startedAt||now,publishedAt:now,finishedAt:now,errorMessage:null,logs:[...(oldData.logs||[]),{timestamp:now,level:"success",stage:"published",message:`Published ${files.length} validated files to R2.`}]};
+    const leaseStillOwned = await extendDeploymentLease(env.DB,job.id,240);
+    if (!leaseStillOwned) throw new Error("Deployment processing lease was lost before database publication.");
     const statements = files.map(file => {
       const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/${file.path}`;
       return env.DB.prepare("INSERT INTO deployment_files (id,deployment_id,project_id,user_id,object_key,file_path,size,data_json) VALUES (?,?,?,?,?,?,?,?)")
