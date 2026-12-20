@@ -325,7 +325,8 @@ async function enforceAuthRateLimit(request: Request, db: D1Database): Promise<R
   return json({ error: `Too many authentication attempts. Please wait ${retryAfter} seconds and try again.` }, 429, new Headers({ "Retry-After": String(retryAfter) }));
 }
 
-export async function handleAuthRequest(request: Request, env: AuthEnv): Promise<Response | null> {\n  const db = env.DB;
+export async function handleAuthRequest(request: Request, env: AuthEnv): Promise<Response | null> {
+  const db = env.DB;
   const url = new URL(request.url);
   const path = url.pathname;
   if (!path.startsWith("/api/auth/")) return null;
@@ -482,7 +483,8 @@ export async function handleAuthRequest(request: Request, env: AuthEnv): Promise
     if ((result.meta?.changes ?? 0) !== 1) return json({ error: "An administrator has already been claimed." }, 409);
     return json({ ok: true, message: "This account is now the first GOG Deploy administrator." });
   }
-\n  if (path === "/api/auth/me" && request.method === "GET") {
+
+  if (path === "/api/auth/me" && request.method === "GET") {
     const token = getToken(request);
     if (!token) return json({ error: "Authentication required. Please sign in." }, 401);
     const user = await getSessionUser(db, token);
