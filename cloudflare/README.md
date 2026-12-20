@@ -115,7 +115,7 @@ Before running it, create a dedicated non-production D1 database named `gog-depl
 - `CF_STAGING_D1_DATABASE_ID`
 - `CF_STAGING_R2_BUCKET`
 
-Run the workflow manually from the Actions tab. It intentionally does not target the production database or bucket. The workflow has not been run against a live account until its run is explicitly green. Domain provisioning additionally requires the Cloudflare for SaaS secrets above and a zone configured for custom hostnames.
+Set the repository Actions variable `ENABLE_CLOUDFLARE_LIVE_SMOKE` to `true`; the workflow will then run on pushes to `cloudflare-migration` (and can be manually dispatched when available). Keep it unset or false to skip all live staging operations. It intentionally does not target the production database or bucket. The workflow has not been run against a live account until its run is explicitly green. Domain provisioning additionally requires the Cloudflare for SaaS secrets above and a zone configured for custom hostnames.
 
 For the live smoke workflow, the Worker URL is resolved from the account's workers.dev subdomain after deployment. The staging token needs Workers Scripts edit, D1 edit, R2 object read/write, and account Workers subdomain read permissions. Keep staging resources separate from production.
 
