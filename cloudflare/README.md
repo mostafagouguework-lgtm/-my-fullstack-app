@@ -74,7 +74,8 @@ Never put the raw passcode in Git, D1, migrations, chat, or `wrangler.toml`.
 - The consumer validates ZIP central-directory records before extraction, rejects traversal, symlinks, restricted secrets/executables, duplicate or case-colliding paths and file/directory collisions; it checks declared expanded sizes before decompression, enforces actual expanded-size and compression-ratio limits, and requires a root `index.html`.
 - ZIP64 and multi-disk archives are intentionally rejected; the platform upload and file-count limits do not require those formats.
 - Validated site files are stored under immutable versioned R2 keys.
-- D1 file metadata, deployment publication, production pointer and queue completion are committed together only after all files have been written.
+- D1 file metadata, deployment publication, production pointer and queue completion are committed together only after all files have been written and the worker still owns its fenced lease.
+- Each retry writes to an attempt-specific R2 prefix, so a stale worker cannot delete or overwrite the current attempt's files.
 - Failed jobs use persisted retries/backoff. The archive is retained for retry; successful archives are removed.
 - Cron polls D1 once per minute and processes one job per scheduled invocation. Cloudflare Queues is not yet configured.
 
