@@ -71,7 +71,7 @@ Never put the raw passcode in Git, D1, migrations, chat, or `wrangler.toml`.
 
 - Upload requests require an authenticated session and verify project ownership.
 - ZIP archives are written to unique R2 keys before the D1 deployment/job records are inserted.
-- The consumer validates ZIP central-directory records before extraction, rejects traversal, symlinks, restricted secrets/executables, duplicate or case-colliding paths and file/directory collisions; it enforces file-count, expanded-size and compression-ratio limits and requires a root `index.html`.
+- The consumer validates ZIP central-directory records before extraction, rejects traversal, symlinks, restricted secrets/executables, duplicate or case-colliding paths and file/directory collisions; it checks declared expanded sizes before decompression, enforces actual expanded-size and compression-ratio limits, and requires a root `index.html`.
 - ZIP64 and multi-disk archives are intentionally rejected; the platform upload and file-count limits do not require those formats.
 - Validated site files are stored under immutable versioned R2 keys.
 - D1 file metadata, deployment publication, production pointer and queue completion are committed together only after all files have been written.
