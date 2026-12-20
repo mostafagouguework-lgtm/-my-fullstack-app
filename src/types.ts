@@ -134,7 +134,7 @@ export interface DomainRecord {
   lastCheckedAt: string | null;
   verificationError: string | null;
   dnsRecords: {
-    type: 'TXT' | 'CNAME' | 'A';
+    type: 'TXT' | 'CNAME' | 'A' | 'HTTP';
     name: string;
     value: string;
     purpose: string;
