@@ -52,7 +52,7 @@ The helper functions are primitives, not a complete queue consumer. No productio
 - The extractor checks archive paths, rejects traversal, symlinks and selected server-side/secret files, limits file count and expanded size, checks suspicious compression ratios, and requires a root `index.html`.
 - Extracted files are written under immutable versioned keys in R2. D1 file rows, deployment publication status, production pointer and queue completion are committed in one D1 batch.
 - The scheduled handler processes one queued job per invocation. Retry/backoff is persisted in D1. The archive is retained when a job fails so a retry can process it again.
-- Current limitations: no Cloudflare Queues binding yet; the Cron trigger polls D1 once per minute. Team management, profile/password settings, email verification and recovery, admin APIs, complete analytics/plan parity, custom-hostname activation, and the rest of the Express API are not migrated. The browser dashboard therefore is not fully functional against this Worker yet.
+- Current limitations: no Cloudflare Queues binding yet; the Cron trigger polls D1 once per minute. Email verification and recovery, first-admin setup and admin APIs, complete analytics/plan parity, custom-hostname activation, and the rest of the Express API are not migrated. The browser dashboard therefore is not fully functional against this Worker yet.
 - The archive validator uses JSZip and buffers the archive and extracted entries in memory. Validate CPU/memory behavior with realistic files before production; this is not a claim of unlimited ZIP support.
 
 
