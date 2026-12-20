@@ -149,6 +149,12 @@ export default {
       return servePublishedSite(request, env, slug, path);
     }
 
+    if (url.pathname.startsWith("/api/")) {
+      return new Response(JSON.stringify({ error: "API endpoint is not migrated yet." }), {
+        status: 404,
+        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
     return env.ASSETS.fetch(request);
   },
 
