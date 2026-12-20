@@ -22,12 +22,12 @@ jobs:
         env:
           DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
           DB_ID: ${{ secrets.CF_STAGING_D1_DATABASE_ID }}
-          DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
           BUCKET: ${{ secrets.CF_STAGING_R2_BUCKET }}
           API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          test -n "$DB_NAME" && test -n "$DB_ID" && test -n "$BUCKET" && test -n "$API_TOKEN" && test -n "$ACCOUNT_ID" || { echo "Configure the staging D1/R2 resources and Cloudflare credentials before running this workflow."; exit 1; }
+          test "$DB_NAME" = "gog-deploy-staging"
+          test -n "$DB_ID" && test -n "$BUCKET" && test -n "$API_TOKEN" && test -n "$ACCOUNT_ID"
       - name: Configure Wrangler credentials
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -38,23 +38,45 @@ jobs:
       - name: Generate isolated staging Worker configuration
         env:
           DB_ID: ${{ secrets.CF_STAGING_D1_DATABASE_ID }}
+          DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
           BUCKET: ${{ secrets.CF_STAGING_R2_BUCKET }}
           ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          sed -e 's/name = "gog-deploy"/name = "gog-deploy-staging"/' \
-              -e "s/REPLACE_WITH_YOUR_D1_DATABASE_ID/$DB_ID/" \
-              -e 's/database_name = "gog-deploy"/database_name = "gog-deploy-staging"/' \
-              -e "s/bucket_name = \"gog-deploy-sites\"/bucket_name = \"$BUCKET\"/" \
-              wrangler.toml > wrangler.staging.toml
-          sed -i "1i account_id = \"$ACCOUNT_ID\"" wrangler.staging.toml
-          echo "workers_dev = true" >> wrangler.staging.toml
-      - name: Apply migrations to the dedicated staging D1 database
+          cat > wrangler.staging.toml <<EOF
+          name = "gog-deploy-staging"
+          main = "cloudflare/worker.ts"
+          compatibility_date = "2026-12-20"
+          account_id = "$ACCOUNT_ID"
+          workers_dev = true
+
+          [assets]
+          directory = "./dist"
+          binding = "ASSETS"
+          not_found_handling = "single-page-application"
+
+          [[d1_databases]]
+          binding = "DB"
+          database_name = "$DB_NAME"
+          database_id = "$DB_ID"
+          migrations_dir = "migrations"
+
+          [[r2_buckets]]
+          binding = "SITES"
+          bucket_name = "$BUCKET"
+
+          [observability]
+          enabled = true
+
+          [triggers]
+          crons = ["* * * * *"]
+          EOF
+      - name: Apply migrations to staging D1
         env:
           DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
         run: |
-          npx wrangler d1 migrations apply "$DB_NAME" --remote --directory migrations --config wrangler.staging.toml
+          npx wrangler d1 migrations apply "$DB_NAME" --remote --config wrangler.staging.toml
           npx wrangler d1 execute "$DB_NAME" --remote --config wrangler.staging.toml --command "SELECT COUNT(*) AS plans FROM plans;"
-      - name: Deploy Worker and resolve its workers.dev URL
+      - name: Deploy Worker and resolve workers.dev URL
         env:
           ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -72,7 +94,8 @@ jobs:
           curl -fsS -c /tmp/gog-cookies.txt -H 'Content-Type: application/json' \
             -d "{\"email\":\"$EMAIL\",\"displayName\":\"Cloudflare Smoke\",\"password\":\"SmokePass-2026!\"}" \
             "$BASE/api/auth/register" | jq -e '.user.id'
-          mkdir -p /tmp/gog-site && printf '<!doctype html><title>GOG Cloudflare smoke</title><h1>R2 publish OK</h1>' > /tmp/gog-site/index.html
+          mkdir -p /tmp/gog-site
+          printf '<!doctype html><title>GOG Cloudflare smoke</title><h1>R2 publish OK</h1>' > /tmp/gog-site/index.html
           (cd /tmp/gog-site && zip -q /tmp/gog-site.zip index.html)
           SLUG="gog-smoke-${GITHUB_RUN_ID}"
           curl -fsS -b /tmp/gog-cookies.txt -H "Origin: $BASE" \
