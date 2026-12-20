@@ -223,7 +223,11 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
       "X-Content-Type-Options":"nosniff"
     }});
   }
-  if (request.headers.get("origin") && new URL(request.headers.get("origin")!).host !== url.host) return response({error:"Request origin verification failed."},403);
+  const requestOriginHeader = request.headers.get("origin");
+  if (requestOriginHeader) {
+    try { if (new URL(requestOriginHeader).host !== url.host) return response({error:"Request origin verification failed."},403); }
+    catch { return response({error:"Invalid request origin."},403); }
+  }
   let form: FormData;
   try { form = await request.formData(); } catch { return response({error:"Expected multipart form data with an archive field."},400); }
   const archive = form.get("archive");
