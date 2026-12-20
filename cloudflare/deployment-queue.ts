@@ -43,7 +43,7 @@ export async function claimNextDeploymentJob(
       "UPDATE deployment_jobs SET status = 'failed', last_error = COALESCE(last_error, 'Worker lease expired after maximum attempts.'), lease_expires_at = NULL, updated_at = ? WHERE status = 'processing' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ? AND attempts >= ?"
     ).bind(now, now, maxAttempts),
     db.prepare(
-      "UPDATE deployments SET status = 'failed' WHERE status IN ('queued','processing') AND id IN (SELECT deployment_id FROM deployment_jobs WHERE status='failed' AND last_error='Worker lease expired after maximum attempts.' AND updated_at=?)"
+      "UPDATE deployments SET status = 'failed' WHERE status IN ('queued','processing') AND id IN (SELECT deployment_id FROM deployment_jobs WHERE status='failed' AND updated_at=?)"
     ).bind(now)
   ]);
 
