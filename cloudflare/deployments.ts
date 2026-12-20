@@ -63,15 +63,15 @@ function mime(path: string): string {
   };
   return types[ext] || "application/octet-stream";
 }
-function cleanZipPath(name: string): string | null {
-  if (!name || name.includes("\\") || name.includes("\0") || name.startsWith("/")) return null;
-  const parts = name.replace(/\\/g, "/").split("/").filter(Boolean);
-  if (parts.some(p => p === "." || p === ".." || p.includes(":"))) return null;
+export function cleanZipPath(name: string): string | null {
+  if (!name || name.includes("\\\\") || name.includes("\\0") || name.startsWith("/") || /^[a-z]:/i.test(name)) return null;
+  const parts = name.normalize("NFC").split("/").filter(Boolean);
+  if (parts.some(p => p === "." || p === ".." || p.includes(":") || p.length > 180)) return null;
   const normalized = parts.join("/");
   if (!normalized || normalized.length > 500) return null;
   const base = parts[parts.length - 1].toLowerCase();
-  if ([".env",".gitignore",".npmrc",".htaccess","wrangler.toml","package.json","package-lock.json"].includes(base)) return null;
-  if (/\.(php|phtml|phar|cgi|pl|py|rb|sh|bat|cmd|exe|dll|so|wasm-server)$/i.test(base)) return null;
+  if (base.startsWith(".env") || [".gitignore",".npmrc",".htaccess",".htpasswd","wrangler.toml","package.json","package-lock.json","web.config","id_rsa","id_ed25519"].includes(base)) return null;
+  if (/\\.(php[0-9]?|phtml|phar|asp|aspx|jsp|jspx|cgi|pl|py|rb|sh|bash|zsh|ps1|bat|cmd|exe|dll|so|dylib|bin|msi|dmg|jar|war|pem|key|crt|p12|pfx|wasm-server)$/i.test(base)) return null;
   return normalized;
 }
 
@@ -146,7 +146,7 @@ export async function extractArchive(bytes: ArrayBuffer, maxFiles: number, maxEx
   let total = 0;
   for (const entry of entries) {
     const normalized = cleanZipPath(entry.raw)!;
-    const filePath = prefix ? normalized.slice(prefix.length) : normalized;
+    let filePath = prefix ? normalized.slice(prefix.length) : normalized;
     if (!filePath) continue;
     const foldedPath = filePath.toLocaleLowerCase("en-US");
     if (seen.has(foldedPath)) throw new Error(`Duplicate ZIP path: ${filePath}.`);
