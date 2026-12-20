@@ -5,6 +5,8 @@ This folder contains the first runtime slice for Cloudflare:
 - `worker.ts` serves the dashboard through the Vite static-assets binding.
 - `/sites/:slug/*` and `/sites/:slug/v/:version/*` resolve published deployments in D1 and stream their objects from R2.
 - `db.ts` contains typed D1 lookup helpers for projects, deployments and deployment files.
+- `auth.ts` implements D1-backed registration, login, session lookup/revocation, logout, PBKDF2-SHA256 password hashes, one-time tokens and per-IP D1 rate-limit buckets.
+- The Worker routes `/api/auth/register`, `/api/auth/login`, `/api/auth/me` and `/api/auth/logout` to those handlers.
 - `deployment-queue.ts` contains durable D1 queue primitives: conditional lease claims, lease extension, completion, retry/backoff, cancellation of queued jobs, and terminal failure after retry exhaustion.
 - Migrations `0002` and `0003` add queue scan indexes and bounded failure diagnostics.
 - User-site responses retain the restrictive sandbox CSP and separate cache behavior for HTML and static assets.
@@ -24,7 +26,7 @@ The Worker expects these bindings:
 
 This is deliberately only the public static-site delivery layer. It does **not** yet replace the Express API, authentication/session middleware, ZIP validation/upload pipeline, deployment queue, rollback, domain verification, or admin routes. The existing Express application still depends on Node filesystem APIs, Node crypto/scrypt, Multer memory uploads, JSZip and a synchronous in-memory JSON database and must not be deployed as a Cloudflare Worker. The D1 queue primitives are not yet connected to a ZIP extraction/publishing consumer or to the dashboard API.
 
-The D1 schema stores the existing project and deployment records in `data_json`; this Worker reads the project's `spaFallback` setting from that JSON and uses the indexed columns for routing. The deployment pipeline must write each validated file to the exact `object_key` recorded in `deployment_files` before setting the deployment status to `published`.
+The D1 schema stores the existing project and deployment records in `data_json`; this Worker reads the project's `spaFallback` setting from that JSON and uses the indexed columns for routing. Apply migrations `0001` through `0004` in order. The deployment pipeline must write each validated file to the exact `object_key` recorded in `deployment_files` before setting the deployment status to `published`.
 
 Do not point production traffic at this Worker until the upload/publish pipeline is migrated and end-to-end tests prove that D1 records and R2 objects are created atomically enough to avoid publishing incomplete sites.
 
@@ -33,3 +35,11 @@ Do not point production traffic at this Worker until the upload/publish pipeline
 A future upload endpoint must first write the ZIP bytes to a unique R2 key, then insert the deployment, file metadata and `deployment_jobs` row in D1. A queue consumer must call `claimNextDeploymentJob`, validate/extract the archive with explicit entry-count and expanded-size limits, write every validated file to R2, insert all `deployment_files` rows, verify `index.html`, and only then switch `projects.production_deployment_id` to the new published deployment. Failed attempts should call `failDeploymentJob`; successful attempts should call `completeDeploymentJob`. A scheduled recovery trigger can reclaim expired leases using the same claim function.
 
 The helper functions are primitives, not a complete queue consumer. No production route or cron trigger is wired yet.
+
+## Authentication migration caveats
+
+- Existing Express passwords use Node scrypt hashes. Cloudflare's Web Crypto handler currently does not verify those hashes; login returns a specific `409` migration response rather than treating them as invalid credentials. A safe password migration/reset flow is required before existing users can use this Worker auth path. New accounts use PBKDF2-SHA256.
+- Registration reads `registrationOpen` from the singleton `platform_config` row and defaults to closed if no row exists. Seed the platform configuration deliberately before enabling registration.
+- The current Worker auth slice does not yet implement first-admin claim, environment admin passcode, forgot/reset password, email verification confirmation, or the complete profile/admin API. One-time token storage exists, but delivery and confirmation workflows still need implementation.
+- The auth handler has a per-IP D1 counter for authentication POST routes. Review the threshold and add edge-level protection before production, especially for distributed abuse.
+- No TypeScript build, D1 migration execution, browser session test, or end-to-end test has been run from this repository integration. Treat this as migration code in progress, not production-ready authentication.
