@@ -110,9 +110,9 @@ jobs:
           printf '<!doctype html><title>GOG Cloudflare smoke</title><h1>R2 publish OK</h1>' > /tmp/gog-site/index.html
           (cd /tmp/gog-site && zip -q /tmp/gog-site.zip index.html)
           SLUG="gog-smoke-${GITHUB_RUN_ID}"
-          curl -fsS -b /tmp/gog-cookies.txt -H "Origin: $BASE" \
-            -F "name=Cloudflare Smoke" -F "slug=$SLUG" -F "archive=@/tmp/gog-site.zip;type=application/zip" \
-            "$BASE/api/projects/create-and-deploy" | jq -e '.deployment.id'
+          curl -fsS -b /tmp/gog-cookies.txt -H "Origin: $BASE" -H "Content-Type: application/zip" \
+            --data-binary "@/tmp/gog-site.zip" \
+            "$BASE/api/projects/create-and-deploy?name=Cloudflare%20Smoke&slug=$SLUG&filename=site.zip" | jq -e '.deployment.id'
           FOUND=0
           for attempt in $(seq 1 24); do
             if curl -fsS "$BASE/sites/$SLUG/" | grep -q 'R2 publish OK'; then FOUND=1; break; fi
