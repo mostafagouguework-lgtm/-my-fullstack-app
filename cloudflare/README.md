@@ -1,0 +1,26 @@
+# Cloudflare runtime (migration in progress)
+
+This folder contains the first runtime slice for Cloudflare:
+
+- `worker.ts` serves the dashboard through the Vite static-assets binding.
+- `/sites/:slug/*` resolves the current published deployment in D1 and streams its objects from R2.
+- User-site responses retain the restrictive sandbox CSP and separate cache behavior for HTML and static assets.
+- SPA fallback is honored only for extensionless paths when the project's stored `spaFallback` flag is enabled.
+
+## Required bindings
+
+The Worker expects these bindings:
+
+| Binding | Type | Purpose |
+| --- | --- | --- |
+| `DB` | D1 database | Project, deployment and file metadata |
+| `SITES` | R2 bucket | Published site assets |
+| `ASSETS` | Workers Static Assets | Vite `dist/` output |
+
+## Important limitations
+
+This is deliberately only the public static-site delivery layer. It does **not** yet replace the Express API, authentication/session middleware, ZIP validation/upload pipeline, deployment queue, rollback, domain verification, or admin routes. The existing Express application still depends on Node filesystem APIs and a synchronous in-memory JSON database and must not be deployed as a Cloudflare Worker.
+
+The D1 schema stores the existing project and deployment records in `data_json`; this Worker reads the project's `spaFallback` setting from that JSON and uses the indexed columns for routing. The deployment pipeline must write each validated file to the exact `object_key` recorded in `deployment_files` before setting the deployment status to `published`.
+
+Do not point production traffic at this Worker until the upload/publish pipeline is migrated and end-to-end tests prove that D1 records and R2 objects are created atomically enough to avoid publishing incomplete sites.
