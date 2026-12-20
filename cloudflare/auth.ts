@@ -441,6 +441,7 @@ export async function handleAuthRequest(request: Request, env: AuthEnv): Promise
     try { body = await request.json() as Record<string, unknown>; } catch { return json({ error: "Invalid JSON body." }, 400); }
     const email = String(body.email || "").trim().toLowerCase();
     if (!email || email.length > 160) return json({ error: "Please provide a valid email address." }, 400);
+    if (!env.RESEND_API_KEY || !env.EMAIL_FROM) return json({ error: "Password recovery email is not configured on this platform yet. Contact the platform administrator." }, 503);
     const user = await db.prepare("SELECT id,email FROM users WHERE email=? COLLATE NOCASE LIMIT 1").bind(email).first<{id:string;email:string}>();
     if (user) {
       const raw = await createOneTimeToken(db, user.id, "password_reset", 1800);
