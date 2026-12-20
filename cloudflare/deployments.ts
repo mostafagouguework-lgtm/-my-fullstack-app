@@ -348,7 +348,9 @@ async function processOneJob(env: Env): Promise<void> {
     const results = await env.DB.batch(statements);
     if (results.slice(0,files.length).some(r => !r.success)) throw new Error("Could not save all deployment file records.");
     if ((results[files.length+2]?.meta?.changes ?? 0) !== 1) throw new Error("Deployment lease was lost before publication could be committed.");
-    await env.SITES.delete(job.archive_object_key);
+    // Archive cleanup is best-effort after the publish transaction has committed.
+    // A cleanup failure must never delete already-published site objects or roll back status.
+    try { await env.SITES.delete(job.archive_object_key); } catch { /* orphan archive can be cleaned up later */ }
   } catch (error) {
     if (createdKeys.length) await env.SITES.delete(createdKeys);
     await failDeploymentJob(env.DB,job.id,error instanceof Error ? error.message : "Unknown deployment processing error.");
