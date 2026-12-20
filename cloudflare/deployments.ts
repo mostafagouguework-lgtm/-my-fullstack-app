@@ -289,28 +289,30 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     }
   }
   if (!archiveStream) return response({error:"Please select a .zip archive to upload."},400);
+  const cancelArchiveStream = async () => { try { await archiveStream?.cancel(); } catch { /* stream may already be closed */ } };
   if (zipSignature.length < 4 || zipSignature[0] !== 0x50 || zipSignature[1] !== 0x4b) {
+    await cancelArchiveStream();
     return response({error:"Invalid ZIP archive."},400);
   }
   const plan = await getPlan(env.DB,user);
   const maxBytes = Math.min(100*1024*1024, Math.max(1, Number(plan.maxUploadBytes || 25*1024*1024)));
-  if (archiveSize > maxBytes) return response({error:`Archive exceeds the upload limit of ${Math.round(maxBytes/1048576)} MB.`},413);
+  if (archiveSize > maxBytes) { await cancelArchiveStream(); return response({error:`Archive exceeds the upload limit of ${Math.round(maxBytes/1048576)} MB.`},413); }
   const monthStart = new Date();
   monthStart.setUTCDate(1); monthStart.setUTCHours(0,0,0,0);
   const monthly = await env.DB.prepare("SELECT COUNT(*) AS count FROM deployments WHERE user_id = ? AND created_at >= ?").bind(user.id,monthStart.toISOString()).first<{count:number}>();
   const quota = Number(plan.deploymentLimitMonthly || 30);
-  if ((monthly?.count || 0) >= quota) return response({error:"Monthly deployment quota reached."},403);
+  if ((monthly?.count || 0) >= quota) { await cancelArchiveStream(); return response({error:"Monthly deployment quota reached."},403); }
 
   let project: ProjectRow | null = null;
   if (createAndDeploy) {
     const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM projects WHERE user_id = ?").bind(user.id).first<{count:number}>();
-    if ((count?.count || 0) >= Number(plan.projectLimit || 1)) return response({error:"Project limit reached for this plan."},403);
+    if ((count?.count || 0) >= Number(plan.projectLimit || 1)) { await cancelArchiveStream(); return response({error:"Project limit reached for this plan."},403); }
     const name = projectName;
     const slug = slugify(projectSlug || name);
     const description = projectDescription;
-    if (name.length < 2 || name.length > 64 || !validSlug(slug)) return response({error:"Invalid project name or URL slug."},400);
+    if (name.length < 2 || name.length > 64 || !validSlug(slug)) { await cancelArchiveStream(); return response({error:"Invalid project name or URL slug."},400); }
     const exists = await env.DB.prepare("SELECT id FROM projects WHERE slug = ? COLLATE NOCASE").bind(slug).first<{id:string}>();
-    if (exists) return response({error:"This project URL is already in use."},409);
+    if (exists) { await cancelArchiveStream(); return response({error:"This project URL is already in use."},409); }
     const now = new Date().toISOString();
     const projectId = id("prj");
     const projectData = {name,description,spaFallback:projectSpaFallback,frameworkHint:"Processing..."};
@@ -320,12 +322,13 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
   } else {
     project = await env.DB.prepare("SELECT id,user_id,slug,production_deployment_id,data_json,created_at,updated_at FROM projects WHERE id = ? LIMIT 1")
       .bind(deployMatch![1]).first<ProjectRow>();
-    if (!project || (project.user_id !== user.id && user.role !== "admin")) return response({error:"Project not found."},404);
+    if (!project || (project.user_id !== user.id && user.role !== "admin")) { await cancelArchiveStream(); return response({error:"Project not found."},404); }
   }
   const used = await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id = ?").bind(user.id).first<{bytes:number}>();
   const accountStorageLimit = Math.max(1,Number(plan.storageLimitBytes || 100*1024*1024));
   if ((used?.bytes || 0) >= accountStorageLimit) {
     if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
+    await cancelArchiveStream();
     return response({error:"Your storage quota is full."},403);
   }
   // The ZIP body is streamed directly to R2; full archive parsing happens in the scheduled consumer.
