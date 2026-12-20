@@ -93,7 +93,7 @@ jobs:
           assert(cleanZipPath('assets/site.css') === 'assets/site.css', 'A normal static asset path was rejected.');
           const valid = new JSZip();
           valid.file('index.html', '<!doctype html><title>ok</title>');
-          valid.file('assets/payload.bin', new Uint8Array([0x50,0x4b,0x03,0x04,0x00,0x00,0x50,0x4b,0x01,0x02]), { binary: true });
+          valid.file('assets/payload.png', new Uint8Array([0x50,0x4b,0x03,0x04,0x00,0x00,0x50,0x4b,0x01,0x02]), { binary: true });
           const validBytes = await valid.generateAsync({ type: 'arraybuffer' });
           const files = await extractArchive(validBytes, 20, 1024 * 1024);
           assert(files.length === 2, 'A valid archive containing ZIP-like bytes in a file payload was rejected.');
