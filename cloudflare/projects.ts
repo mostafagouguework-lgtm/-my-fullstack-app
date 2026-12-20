@@ -5,7 +5,7 @@ import { cancelQueuedDeploymentJob } from "./deployment-queue";
 interface R2Bucket { delete(keys:string|string[]):Promise<void>; }
 interface Env {
   DB: D1Database; SITES:R2Bucket;
-  CF_API_TOKEN?: string; CF_ZONE_ID?: string; CF_CUSTOM_HOSTNAME_TARGET?: string; ADMIN_PASSCODE_SHA256?: string;
+  CF_API_TOKEN?: string; CF_ZONE_ID?: string; CF_CUSTOM_HOSTNAME_TARGET?: string; ADMIN_PASSCODE_SHA256?: string; RESEND_API_KEY?: string; EMAIL_FROM?: string;
 }
 interface ProjectRow {
   id:string; user_id:string; slug:string; production_deployment_id:string|null;
@@ -79,7 +79,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     const row=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
     const settings=parse<Record<string,unknown>>(row?.data_json||"{}",{});
     const admin=await env.DB.prepare("SELECT COUNT(*) AS count FROM users WHERE role='admin'").first<{count:number}>();
-    return json({paymentsEnabled:settings.paymentsEnabled===true,smtpConfigured:settings.smtpConfigured===true,
+    return json({paymentsEnabled:settings.paymentsEnabled===true,smtpConfigured:Boolean(env.RESEND_API_KEY&&env.EMAIL_FROM),
       baseDomain:settings.baseDomain||"",publicSitesBaseUrl:settings.publicSitesBaseUrl||"",
       registrationOpen:settings.registrationOpen===true,maintenanceMode:settings.maintenanceMode===true,
       maxUploadBytesDefault:settings.maxUploadBytesDefault||26214400,adminConfigured:(admin?.count||0)>0,
