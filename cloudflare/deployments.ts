@@ -358,7 +358,7 @@ async function processOneJob(env: Env): Promise<void> {
     // A cleanup failure must never delete already-published site objects or roll back status.
     try { await env.SITES.delete(job.archive_object_key); } catch { /* orphan archive can be cleaned up later */ }
   } catch (error) {
-    if (createdKeys.length) await env.SITES.delete(createdKeys);
+    if (createdKeys.length) { try { await env.SITES.delete(createdKeys); } catch { /* retry metadata update even if orphan cleanup fails */ } }
     const failureResult = await failDeploymentJob(env.DB,job.id,error instanceof Error ? error.message : "Unknown deployment processing error.",job.attempts);
     if (failureResult === "not_owned") return;
     const message = error instanceof Error ? error.message : "Deployment failed.";
