@@ -19,6 +19,7 @@ function requiredString(value, label, max = 500) {
 const inputPath = path.resolve(process.argv[2] || "./data/db.json");
 const outputPath = path.resolve(process.argv[3] || "./express-users-import.sql");
 if (inputPath === outputPath) throw new Error("Input and output paths must be different.");
+if (fs.existsSync(outputPath)) throw new Error("Refusing to overwrite an existing SQL export: " + outputPath);
 if (!fs.existsSync(inputPath)) throw new Error("Express database JSON was not found: " + inputPath);
 
 const legacy = JSON.parse(fs.readFileSync(inputPath, "utf8"));
@@ -74,7 +75,7 @@ for (const user of legacy.users) {
 }
 
 if (!imported) throw new Error("No users were found; no SQL file was written.");
-fs.writeFileSync(outputPath, statements.join("\n") + "\n", { encoding: "utf8", mode: 0o600 });
+fs.writeFileSync(outputPath, statements.join("\n") + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
 console.log("Created " + outputPath);
 console.log("Users prepared: " + imported);
 console.log("Only password hashes are included. Sessions and reset/verification tokens are not imported.");
