@@ -10,7 +10,6 @@ export function DomainsView({
 }) {
   const [domains, setDomains] = useState<DomainRecord[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [baseDomain, setBaseDomain] = useState('');
   const [customDomainTargetConfigured, setCustomDomainTargetConfigured] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [domainInput, setDomainInput] = useState('');
@@ -22,11 +21,10 @@ export function DomainsView({
     setLoading(true);
     try {
       const [domRes, prjRes] = await Promise.all([
-        apiFetch<{ domains: DomainRecord[]; baseDomain: string; customDomainTargetConfigured: boolean }>('/api/domains'),
+        apiFetch<{ domains: DomainRecord[]; customDomainTargetConfigured: boolean }>('/api/domains'),
         apiFetch<{ projects: ProjectSummary[] }>('/api/projects'),
       ]);
       setDomains(domRes.domains);
-      setBaseDomain(domRes.baseDomain);
       setCustomDomainTargetConfigured(domRes.customDomainTargetConfigured === true);
       setProjects(prjRes.projects);
       if (prjRes.projects.length > 0 && !selectedProjectId) {
@@ -109,7 +107,7 @@ export function DomainsView({
         </p>
       </div>
 
-      {(!baseDomain || !customDomainTargetConfigured) && (
+      {!customDomainTargetConfigured && (
         <div className="rounded-[24px] bg-[#100C20] text-[#FCFCFC] p-6 text-[13.5px] leading-relaxed">
           <div className="text-[#F8EC9E] font-medium mb-1">
             Custom-domain edge target is not configured
