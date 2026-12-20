@@ -26,10 +26,12 @@ interface PublishedFileRow {
   data_json: string;
 }
 
-const NOT_FOUND = new Response(
-  '<!doctype html><html lang="en"><meta charset="utf-8"><title>404 — Not Found</title><body><h1>404</h1><p>The requested site or asset was not found.</p></body></html>',
-  { status: 404, headers: { "content-type": "text/html; charset=utf-8" } }
-);
+function notFound(): Response {
+  return new Response(
+    '<!doctype html><html lang="en"><meta charset="utf-8"><title>404 — Not Found</title><body><h1>404</h1><p>The requested site or asset was not found.</p></body></html>',
+    { status: 404, headers: { "content-type": "text/html; charset=utf-8" } }
+  );
+}
 
 function safeAssetPath(rawPath: string): string | null {
   let decoded: string;
@@ -60,13 +62,13 @@ async function servePublishedSite(request: Request, env: Env, slug: string, rawP
     "SELECT id, production_deployment_id, data_json FROM projects WHERE slug = ? COLLATE NOCASE LIMIT 1"
   ).bind(slug).first<{ id: string; production_deployment_id: string | null; data_json: string }>();
 
-  if (!project?.production_deployment_id) return NOT_FOUND;
+  if (!project?.production_deployment_id) return notFound();
 
   const deployment = await env.DB.prepare(
     "SELECT id, status FROM deployments WHERE id = ? AND project_id = ? LIMIT 1"
   ).bind(project.production_deployment_id, project.id).first<{ id: string; status: string }>();
 
-  if (!deployment || deployment.status !== "published") return NOT_FOUND;
+  if (!deployment || deployment.status !== "published") return notFound();
 
   let projectData: { spaFallback?: boolean } = {};
   try { projectData = JSON.parse(project.data_json); } catch { return new Response("Project metadata is invalid.", { status: 500 }); }
@@ -83,7 +85,7 @@ async function servePublishedSite(request: Request, env: Env, slug: string, rawP
     assetPath = "index.html";
     file = await findFile(assetPath);
   }
-  if (!file) return NOT_FOUND;
+  if (!file) return notFound();
 
   const object = await env.SITES.get(file.object_key);
   if (!object) return new Response("Published asset is missing from object storage.", { status: 502 });
