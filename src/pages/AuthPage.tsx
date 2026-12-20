@@ -18,7 +18,7 @@ export function AuthPage({
   onSuccess: () => void;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
 }) {
-  const { config, login, register, claimAdmin, loginWithAdminPasscode } = useAuth();
+  const { config, user, login, register, claimAdmin } = useAuth();
 
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -93,18 +93,21 @@ export function AuthPage({
   const handleAdminSetup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!user) {
+      setError('Create an account or sign in first. Verify your email, then claim administrator access from Account Settings.');
+      return;
+    }
+    if (!config?.hasEnvAdminPasscode) {
+      setError('The platform administrator bootstrap secret is not configured.');
+      return;
+    }
     setSubmitting(true);
     try {
-      if (config?.hasEnvAdminPasscode) {
-        await loginWithAdminPasscode(adminPasscode, email || undefined);
-        onNotify('success', 'Signed in with administrator passcode.');
-      } else {
-        await claimAdmin(displayName || 'Platform Admin', email, password);
-        onNotify('success', 'Administrator account claimed and ready.');
-      }
+      await claimAdmin(adminPasscode);
+      onNotify('success', 'This account is now the GOG Deploy administrator.');
       onSuccess();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Administrator setup failed.');
+      setError(err instanceof Error ? err.message : 'Administrator claim failed.');
     } finally {
       setSubmitting(false);
     }
@@ -282,17 +285,17 @@ export function AuthPage({
                   <ShieldCheck className="w-4 h-4 text-[#100C20]" />
                   <span>
                     {config?.hasEnvAdminPasscode
-                      ? 'Administrator Passcode Sign-In'
+                      ? 'First Administrator Claim'
                       : 'First-Run Administrator Setup'}
                   </span>
                 </div>
                 <h1 className="text-[28px] font-normal tracking-[-0.03em] text-[#141123]">
-                  {config?.hasEnvAdminPasscode ? 'Admin Console Access' : 'Claim Administrator Account'}
+                  {config?.hasEnvAdminPasscode ? 'Claim First Administrator' : 'Claim Administrator Account'}
                 </h1>
                 <p className="mt-2 text-[14px] text-[#5D5B66] leading-relaxed">
                   {config?.hasEnvAdminPasscode
-                    ? 'Enter the server ADMIN_PASSCODE configured in your environment secrets to access the platform admin console.'
-                    : 'No administrator exists yet on this server. Create the initial admin account below — this one-time setup locks automatically once claimed.'}
+                    ? 'Sign in and verify your email first, then use the one-time bootstrap passcode to claim the administrator role.'
+                    : 'No administrator exists yet. The first verified account can claim the role once using the platform bootstrap secret.'}
                 </p>
 
                 {error && (
@@ -301,73 +304,37 @@ export function AuthPage({
                   </div>
                 )}
 
-                <form onSubmit={handleAdminSetup} className="mt-6 space-y-4">
-                  {config?.hasEnvAdminPasscode ? (
-                    <>
-                      <div>
-                        <label className="block text-[13px] font-medium mb-1.5">Admin passcode</label>
-                        <input
-                          type="password"
-                          required
-                          value={adminPasscode}
-                          onChange={(e) => setAdminPasscode(e.target.value)}
-                          placeholder="Enter ADMIN_PASSCODE"
-                          className="w-full px-4 py-3 rounded-xl bg-[#E8E8E8]/60 text-[14.5px] outline-none focus:border-[#9898EA] border border-transparent"
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div>
-                        <label className="block text-[13px] font-medium mb-1.5">Display name</label>
-                        <input
-                          type="text"
-                          required
-                          value={displayName}
-                          onChange={(e) => setDisplayName(e.target.value)}
-                          placeholder="Platform Admin"
-                          className="w-full px-4 py-3 rounded-xl bg-[#E8E8E8]/60 text-[14.5px] outline-none focus:border-[#9898EA] border border-transparent"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[13px] font-medium mb-1.5">Email address</label>
-                        <input
-                          type="email"
-                          required
-                          value={email}
-                          onChange={(e) => setEmail(e.target.value)}
-                          placeholder="admin@yourdomain.com"
-                          className="w-full px-4 py-3 rounded-xl bg-[#E8E8E8]/60 text-[14.5px] outline-none focus:border-[#9898EA] border border-transparent"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[13px] font-medium mb-1.5">
-                          Password (min 10 characters)
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          minLength={10}
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder="Choose a strong admin password"
-                          className="w-full px-4 py-3 rounded-xl bg-[#E8E8E8]/60 text-[14.5px] outline-none focus:border-[#9898EA] border border-transparent"
-                        />
-                      </div>
-                    </>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full py-3.5 rounded-full bg-[#100C20] text-[#FCFCFC] text-[14px] font-medium hover:bg-[#F8EC9E] hover:text-[#100C20] transition-colors cursor-pointer"
-                  >
-                    {submitting
-                      ? 'Saving...'
-                      : config?.hasEnvAdminPasscode
-                      ? 'Verify & enter console'
-                      : 'Create administrator account'}
-                  </button>
-                </form>
+                {user && config?.hasEnvAdminPasscode ? (
+                  <form onSubmit={handleAdminSetup} className="mt-6 space-y-4">
+                    <div>
+                      <label className="block text-[13px] font-medium mb-1.5">One-time administrator passcode</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={12}
+                        autoComplete="off"
+                        value={adminPasscode}
+                        onChange={(e) => setAdminPasscode(e.target.value)}
+                        placeholder="Enter platform bootstrap passcode"
+                        className="w-full px-4 py-3 rounded-xl bg-[#E8E8E8]/60 text-[14.5px] outline-none focus:border-[#9898EA] border border-transparent"
+                      />
+                    </div>
+                    <button type="submit" disabled={submitting} className="w-full py-3.5 rounded-full bg-[#100C20] text-[#FCFCFC] text-[14px] font-medium cursor-pointer">
+                      {submitting ? 'Claiming...' : 'Claim first administrator'}
+                    </button>
+                  </form>
+                ) : (
+                  <div className="mt-6 space-y-3">
+                    <p className="text-[13px] text-[#5D5B66]">
+                      {config?.hasEnvAdminPasscode
+                        ? 'Create an account or sign in first, verify its email, then enter the bootstrap passcode from Account Settings.'
+                        : 'The platform operator must configure the one-time administrator bootstrap secret before an account can claim admin access.'}
+                    </p>
+                    <button type="button" onClick={() => onNavigate('register')} className="w-full py-3.5 rounded-full bg-[#100C20] text-[#FCFCFC] text-[14px] font-medium cursor-pointer">
+                      Create account
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
