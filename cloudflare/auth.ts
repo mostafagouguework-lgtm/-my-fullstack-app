@@ -1,5 +1,5 @@
 import type { D1Database } from "./db";
-import { scrypt } from "scrypt-js";
+import scryptPackage from "scrypt-js";
 
 export const SESSION_COOKIE_NAME = "gog_session";
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
@@ -67,7 +67,7 @@ export async function verifyPassword(password: string, storedHash: string): Prom
     if (parts.length !== 3 || !/^[a-f0-9]{32}$/i.test(parts[1]) || !/^[a-f0-9]{128}$/i.test(parts[2])) return "invalid";
     try {
       const expected = new Uint8Array(parts[2].match(/.{2}/g)!.map(v => parseInt(v, 16)));
-      const derived = await scrypt(new TextEncoder().encode(password), new TextEncoder().encode(parts[1]), 16384, 8, 1, 64, () => {});
+      const derived = await scryptPackage.scrypt(new TextEncoder().encode(password), new TextEncoder().encode(parts[1]), 16384, 8, 1, 64, () => {});
       let diff = 0;
       for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ derived[i];
       return diff === 0 ? "valid" : "invalid";
