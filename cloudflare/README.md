@@ -24,7 +24,7 @@ The Worker expects these bindings:
 
 ## Important limitations
 
-This is a partial Cloudflare runtime migration. It does **not** yet replace the complete Express API, all dashboard endpoints, rollback, domain verification, or admin routes. The existing Express application still depends on Node filesystem APIs, Node crypto/scrypt, Multer memory uploads, JSZip and a synchronous in-memory JSON database and must not be deployed as a Cloudflare Worker. The queue consumer currently processes one deployment per scheduled invocation. Large archives may exceed Worker CPU/runtime limits and need a production load test.
+This is a partial Cloudflare runtime migration and does not yet replace every Express endpoint or guarantee full dashboard parity. The existing Express application still depends on Node filesystem APIs, Multer memory uploads and a synchronous JSON database and must not be deployed as a Cloudflare Worker. The migrated Worker has D1-backed auth, project/domain/admin APIs and an R2 deployment queue. The queue consumer processes one deployment per scheduled invocation. Large archives may exceed Worker CPU/runtime limits and need a production load test.
 
 The D1 schema stores the existing project and deployment records in `data_json`; this Worker reads the project's `spaFallback` setting from that JSON and uses the indexed columns for routing. Apply migrations `0001` through `0004` in order. The deployment pipeline must write each validated file to the exact `object_key` recorded in `deployment_files` before setting the deployment status to `published`.
 
@@ -40,9 +40,9 @@ The helper functions are primitives, not a complete queue consumer. No productio
 
 - Existing Express passwords use Node scrypt hashes. Cloudflare's Web Crypto handler currently does not verify those hashes; login returns a specific `409` migration response rather than treating them as invalid credentials. A safe password migration/reset flow is required before existing users can use this Worker auth path. New accounts use PBKDF2-SHA256.
 - Registration reads `registrationOpen` from the singleton `platform_config` row and defaults to closed if no row exists. Seed the platform configuration deliberately before enabling registration.
-- The current Worker auth slice does not yet implement first-admin claim, environment admin passcode, forgot/reset password, email verification confirmation, or the complete profile/admin API. One-time token storage exists, but delivery and confirmation workflows still need implementation.
+- The Worker supports a single-use first-admin claim protected by `ADMIN_PASSCODE_SHA256`, email verification, resend verification, and password reset. Email delivery requires the Resend secrets and a verified sender domain. The complete Express API is still not fully migrated.
 - The auth handler has a per-IP D1 counter for authentication POST routes. Review the threshold and add edge-level protection before production, especially for distributed abuse.
-- No TypeScript build, D1 migration execution, browser session test, or end-to-end test has been run from this repository integration. Treat this as migration code in progress, not production-ready authentication.
+- GitHub Actions currently checks the dashboard build, TypeScript, SQLite application of all D1 migrations, and Worker bundling. Remote D1/R2 and browser-level integration still require the manual live-staging workflow; passing CI alone is not production certification.
 
 
 ## ZIP upload and queue slice
@@ -52,7 +52,7 @@ The helper functions are primitives, not a complete queue consumer. No productio
 - The extractor checks archive paths, rejects traversal, symlinks and selected server-side/secret files, limits file count and expanded size, checks suspicious compression ratios, and requires a root `index.html`.
 - Extracted files are written under immutable versioned keys in R2. D1 file rows, deployment publication status, production pointer and queue completion are committed in one D1 batch.
 - The scheduled handler processes one queued job per invocation. Retry/backoff is persisted in D1. The archive is retained when a job fails so a retry can process it again.
-- Current limitations: no Cloudflare Queues binding yet; the Cron trigger polls D1 once per minute. Email verification and recovery, first-admin provisioning, complete analytics/plan parity, custom-hostname activation, and the rest of the Express API are not migrated. The browser dashboard therefore is not fully functional against this Worker yet.
+- Current limitations: no Cloudflare Queues binding yet; the Cron trigger polls D1 once per minute. Email verification/recovery and first-admin provisioning are implemented but require external secrets. Custom-hostname provisioning uses Cloudflare for SaaS API and requires an enabled hosting zone. Complete analytics/plan parity and the rest of the Express API remain incomplete; the browser dashboard therefore is not guaranteed to be fully functional against this Worker yet.
 - The archive validator uses JSZip and buffers the archive and extracted entries in memory. Validate CPU/memory behavior with realistic files before production; this is not a claim of unlimited ZIP support.
 
 
@@ -60,7 +60,7 @@ The helper functions are primitives, not a complete queue consumer. No productio
 
 - Apply migrations `0001` through `0005` to a newly created D1 database before testing registration or dashboard APIs.
 - The seeded public configuration opens registration by default, matching the existing Express defaults. No administrator account or admin passcode is seeded.
-- Domain TXT/CNAME checks use DNS-over-HTTPS. A successful TXT/CNAME check does not mean a Cloudflare Custom Hostname or TLS certificate has been provisioned; the API deliberately reports `awaiting_edge_config`.
+- Domain TXT/CNAME checks use DNS-over-HTTPS. When the Cloudflare for SaaS API is configured, a successful DNS check creates or refreshes the Custom Hostname and reports TLS as active only after Cloudflare confirms both hostname and certificate activation. Without those secrets, the API reports `awaiting_edge_config`.
 - Project deletion removes associated R2 assets and archives before deleting the D1 project record. Deletion is rejected while one of the project's jobs is actively processing.
 - Rollback switches the production pointer to an already-published immutable deployment; it does not rebuild or copy its objects.
 
