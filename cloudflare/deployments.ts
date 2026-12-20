@@ -296,6 +296,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
   }
   const plan = await getPlan(env.DB,user);
   const maxBytes = Math.min(100*1024*1024, Math.max(1, Number(plan.maxUploadBytes || 25*1024*1024)));
+  if (archiveSize <= 0) { await cancelArchiveStream(); return response({error:"A known ZIP upload size is required. Please retry the upload."},411); }
   if (archiveSize > maxBytes) { await cancelArchiveStream(); return response({error:`Archive exceeds the upload limit of ${Math.round(maxBytes/1048576)} MB.`},413); }
   const monthStart = new Date();
   monthStart.setUTCDate(1); monthStart.setUTCHours(0,0,0,0);
@@ -345,6 +346,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     createdAt:now,startedAt:null,publishedAt:null,finishedAt:null
   };
   let streamedArchiveBytes = 0;
+  const fixedLength = new FixedLengthStream(archiveSize);
   const limitedArchiveStream = archiveStream.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
     transform(chunk,controller) {
       streamedArchiveBytes += chunk.byteLength;
@@ -353,9 +355,12 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     }
   }));
   try {
-    await env.SITES.put(archiveKey,limitedArchiveStream,{httpMetadata:{contentType:"application/zip"}});
-    archiveSize = streamedArchiveBytes;
-    if (archiveSize < 4) throw new Error("Invalid ZIP archive.");
+    const pipePromise = limitedArchiveStream.pipeTo(fixedLength.writable);
+    await Promise.all([
+      env.SITES.put(archiveKey,fixedLength.readable,{httpMetadata:{contentType:"application/zip"}}),
+      pipePromise
+    ]);
+    if (streamedArchiveBytes !== archiveSize || archiveSize < 4) throw new Error("Invalid ZIP archive length.");
   } catch (error) {
     try { await env.SITES.delete(archiveKey); } catch {}
     if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
