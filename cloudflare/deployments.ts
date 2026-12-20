@@ -77,30 +77,41 @@ export function cleanZipPath(name: string): string | null {
 
 function inspectRawZipNames(data: Uint8Array): void {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const decoder = new TextDecoder("utf-8", { fatal: false });
-  let inspected = 0;
-  for (let offset = 0; offset + 4 <= data.length; offset++) {
-    const signature = view.getUint32(offset, true);
-    if (signature === 0x04034b50 && offset + 30 <= data.length) {
-      const nameLength = view.getUint16(offset + 26, true);
-      const extraLength = view.getUint16(offset + 28, true);
-      const start = offset + 30;
-      if (start + nameLength + extraLength > data.length) throw new Error("Malformed ZIP local header.");
-      const rawName = decoder.decode(data.subarray(start, start + nameLength));
-      if (!cleanZipPath(rawName)) throw new Error(`Unsafe ZIP entry path: ${rawName.slice(0,120)}`);
-      inspected++;
-    } else if (signature === 0x02014b50 && offset + 46 <= data.length) {
-      const nameLength = view.getUint16(offset + 28, true);
-      const extraLength = view.getUint16(offset + 30, true);
-      const commentLength = view.getUint16(offset + 32, true);
-      const start = offset + 46;
-      if (start + nameLength + extraLength + commentLength > data.length) throw new Error("Malformed ZIP central directory entry.");
-      const rawName = decoder.decode(data.subarray(start, start + nameLength));
-      if (!cleanZipPath(rawName)) throw new Error(`Unsafe ZIP entry path: ${rawName.slice(0,120)}`);
-      inspected++;
+  const minOffset = Math.max(0, data.length - 22 - 65535);
+  let eocd = -1;
+  for (let offset = data.length - 22; offset >= minOffset; offset--) {
+    if (view.getUint32(offset, true) === 0x06054b50) {
+      const commentLength = view.getUint16(offset + 20, true);
+      if (offset + 22 + commentLength === data.length) { eocd = offset; break; }
     }
   }
-  if (!inspected) throw new Error("No valid ZIP entry headers found.");
+  if (eocd < 0) throw new Error("ZIP end-of-central-directory record is missing or malformed.");
+  const disk = view.getUint16(eocd + 4, true);
+  const centralDisk = view.getUint16(eocd + 6, true);
+  const diskEntries = view.getUint16(eocd + 8, true);
+  const totalEntries = view.getUint16(eocd + 10, true);
+  const centralSize = view.getUint32(eocd + 12, true);
+  const centralOffset = view.getUint32(eocd + 16, true);
+  if (disk !== 0 || centralDisk !== 0 || diskEntries !== totalEntries) throw new Error("Multi-disk ZIP archives are not supported.");
+  if (totalEntries === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) throw new Error("ZIP64 archives are not supported by this deployment tier.");
+  if (centralOffset + centralSize > eocd || centralOffset > data.length) throw new Error("ZIP central directory is outside the archive bounds.");
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let offset = centralOffset;
+  for (let index = 0; index < totalEntries; index++) {
+    if (offset + 46 > centralOffset + centralSize || view.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error("Malformed ZIP central directory entry.");
+    }
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const recordEnd = offset + 46 + nameLength + extraLength + commentLength;
+    if (recordEnd > centralOffset + centralSize) throw new Error("ZIP central directory entry exceeds its declared bounds.");
+    const rawName = decoder.decode(data.subarray(offset + 46, offset + 46 + nameLength));
+    if (!cleanZipPath(rawName)) throw new Error(\`Unsafe ZIP entry path: \${rawName.slice(0,120)}\`);
+    offset = recordEnd;
+  }
+  if (offset !== centralOffset + centralSize) throw new Error("ZIP central directory size does not match its entries.");
+  if (totalEntries === 0) throw new Error("The ZIP archive contains no entries.");
 }
 
 export async function extractArchive(bytes: ArrayBuffer, maxFiles: number, maxExpanded: number): Promise<ValidFile[]> {
