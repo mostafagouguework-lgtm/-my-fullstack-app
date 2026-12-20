@@ -384,8 +384,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
       const domain=String(domainData.domain||""),token=String(domainData.verificationToken||"");
       const baseConfig=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
       const settings=parse<Record<string,unknown>>(baseConfig?.data_json||"{}",{});
-      const baseDomain=String(settings.baseDomain||"");
-      const edgeTarget=(env.CF_CUSTOM_HOSTNAME_TARGET||String(settings.customDomainTarget||"")||(baseDomain?"edge."+baseDomain:"")).toLowerCase().replace(/\.$/,"");
+      const edgeTarget=(env.CF_CUSTOM_HOSTNAME_TARGET||String(settings.customDomainTarget||"")).toLowerCase().replace(/\.$/,"");
       let txtVerified=false,routingVerified=false;
       try{
         const response=await fetch("https://cloudflare-dns.com/dns-query?name="+encodeURIComponent("_gogdeploy."+domain)+"&type=TXT",{headers:{accept:"application/dns-json"}});
@@ -440,7 +439,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
           }catch{sslStatus="failed";edgeMessage="Could not reach the Cloudflare custom-hostname API."; }
         }
       }
-      const message=!txtVerified?"TXT ownership record was not found or its token does not match.":!routingVerified?"CNAME does not point to the configured Cloudflare edge target.":edgeMessage;
+      const message=!edgeTarget?"Custom-domain hosting target is not configured.":!txtVerified?"TXT ownership record was not found or its token does not match.":!routingVerified?"CNAME does not point to the configured Cloudflare edge target.":edgeMessage;
       const updated={...domainData,verificationStatus:status,sslStatus,cloudflareHostnameId:cloudflareHostnameId||null,lastCheckedAt:new Date().toISOString(),verificationError:sslStatus==="failed"?message:null};
       await env.DB.prepare("UPDATE domains SET verification_status=?,ssl_status=?,data_json=? WHERE id=?").bind(status,sslStatus,JSON.stringify(updated),domainRow.id).run();
       return json({domain:updated,check:{status,sslStatus,txtVerified,routingVerified,message}});
