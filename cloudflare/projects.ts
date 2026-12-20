@@ -213,7 +213,6 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     if(body.bio!==undefined)data.bio=String(body.bio).trim().slice(0,240);
     const now=new Date().toISOString();
     await env.DB.prepare("UPDATE users SET data_json=?,updated_at=? WHERE id=?").bind(JSON.stringify(data),now,user.id).run();
-    const refreshed={...row,data_json:JSON.stringify(data),updated_at:now};
     return json({user:{...parse<Record<string,unknown>>(JSON.stringify(data),{}),id:user.id,email:user.email,role:user.role,status:user.status,planId:user.plan_id,createdAt:row.created_at,updatedAt:now,lastLoginAt:data.lastLoginAt||null,emailVerified:Boolean(data.emailVerified),avatarUrl:data.avatarUrl||null}});
   }
 
