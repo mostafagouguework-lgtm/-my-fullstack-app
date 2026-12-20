@@ -141,7 +141,7 @@ Passing CI does not prove a live D1/R2 deployment or live custom-domain HTTPS.
 
 ### Live Cloudflare staging smoke test
 
-The opt-in workflow `.github/workflows/cloudflare-live-smoke.yml` deploys an isolated Worker, applies migrations to a dedicated staging D1 database, registers a test user, checks migrated authenticated APIs, uploads a small ZIP, waits for the scheduled consumer, and confirms the published HTML is served from R2.
+The opt-in workflow `.github/workflows/cloudflare-live-smoke.yml` deploys an isolated Worker, applies migrations to a dedicated staging D1 database, registers a test user, checks the health endpoint and authenticated APIs, validates the starter ZIP download, uploads a small ZIP, waits for the scheduled consumer, and confirms the published HTML is served from R2.
 
 Before enabling it, create a separate D1 database named `gog-deploy-staging` and a separate R2 bucket. Add these GitHub Actions secrets:
 
