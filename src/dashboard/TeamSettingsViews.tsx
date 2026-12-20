@@ -142,13 +142,25 @@ export function SettingsView({
 }: {
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
 }) {
-  const { user, plan, storageUsedBytes, refreshAuth, setUser } = useAuth();
+  const { user, plan, config, storageUsedBytes, refreshAuth, setUser, claimAdmin } = useAuth();
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [bio, setBio] = useState(user?.bio || '');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [verifyPreview, setVerifyPreview] = useState<string | null>(null);
   const [verifyTokenInput, setVerifyTokenInput] = useState('');
+  const [adminPasscode, setAdminPasscode] = useState('');
+
+  const handleClaimAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await claimAdmin(adminPasscode);
+      setAdminPasscode('');
+      onNotify('success', 'This account is now the GOG Deploy administrator.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Administrator claim failed.');
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -236,6 +248,41 @@ export function SettingsView({
           <span className="text-[12.5px] text-[#F8EC9E] whitespace-nowrap">
             Role: {user?.role}
           </span>
+        </div>
+      )}
+
+      {!config?.hasAdminUser && (
+        <div className="rounded-[26px] bg-[#FCFCFC] border border-[#141123]/10 p-6 space-y-3">
+          <div>
+            <h2 className="text-[16px] font-medium text-[#141123]">First Administrator Setup</h2>
+            <p className="mt-1 text-[13px] text-[#5D5B66]">
+              The first administrator can only be claimed once, from a signed-in account with a verified email.
+            </p>
+          </div>
+          {!config?.hasEnvAdminPasscode ? (
+            <p className="text-[13px] text-[#B91C1C]">Administrator bootstrap is not configured by the platform operator yet.</p>
+          ) : !user?.emailVerified ? (
+            <p className="text-[13px] text-[#5D5B66]">Verify your email address below first, then return here to claim administrator access.</p>
+          ) : (
+            <form onSubmit={handleClaimAdmin} className="space-y-3">
+              <div>
+                <label className="block text-[12.5px] font-medium text-[#5D5B66] mb-1">One-time administrator passcode</label>
+                <input
+                  type="password"
+                  required
+                  minLength={12}
+                  value={adminPasscode}
+                  onChange={(e) => setAdminPasscode(e.target.value)}
+                  autoComplete="off"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#E8E8E8]/60 text-[14px] outline-none"
+                  placeholder="Enter the platform bootstrap passcode"
+                />
+              </div>
+              <button type="submit" className="px-5 py-2.5 rounded-full bg-[#100C20] text-[#FCFCFC] text-[13.5px] font-medium cursor-pointer">
+                Claim first administrator
+              </button>
+            </form>
+          )}
         </div>
       )}
 
