@@ -94,7 +94,7 @@ jobs:
           assert(cleanZipPath('../secret.txt') === null, 'ZIP traversal path was accepted.');
           assert(cleanZipPath('C:/secret.txt') === null, 'Windows absolute path was accepted.');
           assert(cleanZipPath('assets/verylong/' + 'x'.repeat(181) + '.txt') === null, 'Oversized path segment was accepted.');
-          for (const name of ['.env', '.env.production', 'id_rsa', 'config.php', 'script.ps1', 'server.exe']) {
+          for (const name of ['.env', '.env.production', 'id_rsa', 'config.php', 'script.ps1', 'server.exe', '.git/config', '.aws/credentials', '.ssh/id_ed25519', '__MACOSX/._index.html', '.DS_Store']) {
             assert(cleanZipPath(name) === null, 'Restricted file was accepted: ' + name);
           }
           assert(cleanZipPath('assets/site.css') === 'assets/site.css', 'A normal static asset path was rejected.');
