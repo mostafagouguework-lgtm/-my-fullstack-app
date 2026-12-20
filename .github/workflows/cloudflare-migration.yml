@@ -1,0 +1,32 @@
+name: Cloudflare migration checks
+
+on:
+  push:
+    branches:
+      - cloudflare-migration
+  pull_request:
+    branches:
+      - cloudflare-migration
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build dashboard
+        run: npm run build
+      - name: Type-check project
+        run: npm run lint
+      - name: Bundle Cloudflare Worker
+        run: npx esbuild cloudflare/worker.ts --bundle --platform=browser --format=esm --outfile=/tmp/gog-deploy-worker.js
