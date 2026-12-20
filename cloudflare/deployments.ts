@@ -1,4 +1,9 @@
 import JSZip from "jszip";
+
+declare const FixedLengthStream: new (length: number) => {
+  readable: ReadableStream<Uint8Array>;
+  writable: WritableStream<Uint8Array>;
+};
 import type { D1Database } from "./db";
 import { getSessionUser, type AuthUser } from "./auth";
 import {
