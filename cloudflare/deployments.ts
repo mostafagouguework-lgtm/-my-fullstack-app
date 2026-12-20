@@ -99,6 +99,7 @@ function inspectRawZipNames(data: Uint8Array): void {
   if (totalEntries === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) throw new Error("ZIP64 archives are not supported by this deployment tier.");
   if (centralOffset + centralSize > eocd || centralOffset > data.length) throw new Error("ZIP central directory is outside the archive bounds.");
   const decoder = new TextDecoder("utf-8", { fatal: false });
+  const seenNames = new Set<string>();
   let offset = centralOffset;
   for (let index = 0; index < totalEntries; index++) {
     if (offset + 46 > centralOffset + centralSize || view.getUint32(offset, true) !== 0x02014b50) {
@@ -110,7 +111,11 @@ function inspectRawZipNames(data: Uint8Array): void {
     const recordEnd = offset + 46 + nameLength + extraLength + commentLength;
     if (recordEnd > centralOffset + centralSize) throw new Error("ZIP central directory entry exceeds its declared bounds.");
     const rawName = decoder.decode(data.subarray(offset + 46, offset + 46 + nameLength));
-    if (!cleanZipPath(rawName)) throw new Error(`Unsafe ZIP entry path: ${rawName.slice(0,120)}`);
+    const cleanName = cleanZipPath(rawName);
+    if (!cleanName) throw new Error(`Unsafe ZIP entry path: ${rawName.slice(0,120)}`);
+    const foldedName = cleanName.toLocaleLowerCase("en-US");
+    if (seenNames.has(foldedName)) throw new Error(`Duplicate or case-colliding ZIP entry: ${rawName.slice(0,120)}`);
+    seenNames.add(foldedName);
     offset = recordEnd;
   }
   if (offset !== centralOffset + centralSize) throw new Error("ZIP central directory size does not match its entries.");
