@@ -130,7 +130,7 @@ export default {
     const customDomain = await env.DB.prepare(
       "SELECT p.slug FROM domains d JOIN projects p ON p.id=d.project_id WHERE lower(d.domain)=? AND d.verification_status='verified' AND d.ssl_status='active' LIMIT 1"
     ).bind(host).first<{slug:string}>();
-    if (customDomain && request.method !== "GET" && request.method !== "HEAD") {
+    if (customDomain && !url.pathname.startsWith("/api/") && request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method not allowed.", { status: 405, headers: { Allow: "GET, HEAD" } });
     }
     if (customDomain) {
