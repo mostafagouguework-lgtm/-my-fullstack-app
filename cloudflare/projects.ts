@@ -3,7 +3,10 @@ import { getSessionUser, type AuthUser, verifyPassword, hashPassword } from "./a
 import { cancelQueuedDeploymentJob } from "./deployment-queue";
 
 interface R2Bucket { delete(keys:string|string[]):Promise<void>; }
-interface Env { DB: D1Database; SITES:R2Bucket; }
+interface Env {
+  DB: D1Database; SITES:R2Bucket;
+  CF_API_TOKEN?: string; CF_ZONE_ID?: string; CF_CUSTOM_HOSTNAME_TARGET?: string;
+}
 interface ProjectRow {
   id:string; user_id:string; slug:string; production_deployment_id:string|null;
   data_json:string; created_at:string; updated_at:string;
@@ -361,7 +364,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     const now=new Date().toISOString(),domainId=newId("dom"),token=newId("verify").replace(/_/g,"");
     const config=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
     const settings=parse<Record<string,unknown>>(config?.data_json||"{}",{});
-    const target=settings.baseDomain?"edge."+String(settings.baseDomain):"YOUR_HOSTING_EDGE_CNAME";
+    const target=env.CF_CUSTOM_HOSTNAME_TARGET||String(settings.customDomainTarget||"")||(settings.baseDomain?"edge."+String(settings.baseDomain):"YOUR_HOSTING_EDGE_CNAME");
     const prior=await env.DB.prepare("SELECT id FROM domains WHERE project_id=? LIMIT 1").bind(projectId).first<{id:string}>();
     const record={id:domainId,projectId,userId:user.id,domain,isPrimary:!prior,verificationToken:token,verificationStatus:"pending",sslStatus:"pending",lastCheckedAt:null,verificationError:null,
       dnsRecords:[{type:"TXT",name:"_gogdeploy."+domain,value:"gogdeploy-verify="+token,purpose:"Domain ownership verification"},{type:"CNAME",name:domain,value:target,purpose:"Route traffic to GOG Deploy hosting edge"}],createdAt:now};
@@ -380,21 +383,50 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
       const baseConfig=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
       const settings=parse<Record<string,unknown>>(baseConfig?.data_json||"{}",{});
       const baseDomain=String(settings.baseDomain||"");
+      const edgeTarget=(env.CF_CUSTOM_HOSTNAME_TARGET||String(settings.customDomainTarget||"")||(baseDomain?"edge."+baseDomain:"")).toLowerCase().replace(/\.$/,"");
       let txtVerified=false,routingVerified=false;
       try{
         const response=await fetch("https://cloudflare-dns.com/dns-query?name="+encodeURIComponent("_gogdeploy."+domain)+"&type=TXT",{headers:{accept:"application/dns-json"}});
         if(response.ok){const dns=await response.json() as {Answer?:Array<{data?:string}>};txtVerified=(dns.Answer||[]).some(a=>String(a.data||"").replace(/^"|"$/g,"").replace(/\\"/g,'"')==="gogdeploy-verify="+token);}
       }catch{}
-      if(baseDomain){
+      if(edgeTarget){
         try{
           const response=await fetch("https://cloudflare-dns.com/dns-query?name="+encodeURIComponent(domain)+"&type=CNAME",{headers:{accept:"application/dns-json"}});
-          if(response.ok){const dns=await response.json() as {Answer?:Array<{data?:string;type?:number}>};routingVerified=(dns.Answer||[]).some(a=>a.type===5&&String(a.data||"").toLowerCase().replace(/\.$/,"")===("edge."+baseDomain).toLowerCase());}
+          if(response.ok){const dns=await response.json() as {Answer?:Array<{data?:string;type?:number}>};routingVerified=(dns.Answer||[]).some(a=>a.type===5&&String(a.data||"").toLowerCase().replace(/\.$/,"")===edgeTarget);}
         }catch{}
       }
-      const status=txtVerified&&routingVerified?"verified":"pending";
-      const sslStatus=txtVerified?"awaiting_edge_config":"pending";
-      const message=txtVerified?(routingVerified?"Ownership TXT and CNAME routing verified. HTTPS still requires Cloudflare custom-hostname activation.":"Ownership TXT verified. Configure BASE_DOMAIN and edge routing to continue."):"TXT ownership record was not found or its token does not match.";
-      const updated={...domainData,verificationStatus:status,sslStatus,lastCheckedAt:new Date().toISOString(),verificationError:txtVerified?null:message};
+      let status=txtVerified&&routingVerified?"verified":"pending";
+      let sslStatus="pending";
+      let cloudflareHostnameId=String(domainData.cloudflareHostnameId||"");
+      let edgeMessage="";
+      if(txtVerified&&routingVerified){
+        if(!env.CF_API_TOKEN||!env.CF_ZONE_ID){
+          sslStatus="awaiting_edge_config";
+          edgeMessage="DNS is correct, but Cloudflare custom-hostname API credentials are not configured.";
+        }else{
+          try{
+            let cfResponse:Response;
+            if(cloudflareHostnameId){
+              cfResponse=await fetch("https://api.cloudflare.com/client/v4/zones/"+encodeURIComponent(env.CF_ZONE_ID)+"/custom_hostnames/"+encodeURIComponent(cloudflareHostnameId),{headers:{Authorization:"Bearer "+env.CF_API_TOKEN}});
+            }else{
+              cfResponse=await fetch("https://api.cloudflare.com/client/v4/zones/"+encodeURIComponent(env.CF_ZONE_ID)+"/custom_hostnames",{method:"POST",headers:{Authorization:"Bearer "+env.CF_API_TOKEN,"Content-Type":"application/json"},body:JSON.stringify({hostname:domain,ssl:{method:"http",type:"dv",settings:{http2:"on",tls_1_3:"on",min_tls_version:"1.2"}}})});
+            }
+            const cf=await cfResponse.json() as {success?:boolean;errors?:Array<{message?:string}>;result?:{id?:string;status?:string;ssl?:{status?:string}}};
+            if(cfResponse.ok&&cf.success&&cf.result){
+              cloudflareHostnameId=String(cf.result.id||cloudflareHostnameId);
+              const edgeStatus=String(cf.result.status||"").toLowerCase();
+              const certificateStatus=String(cf.result.ssl?.status||"").toLowerCase();
+              sslStatus=certificateStatus==="active"&&edgeStatus==="active"?"active":"pending";
+              edgeMessage=sslStatus==="active"?"Cloudflare custom hostname and TLS certificate are active.":"Cloudflare accepted the hostname; edge validation and certificate issuance are still pending.";
+            }else{
+              sslStatus="error";
+              edgeMessage=(cf.errors||[]).map(e=>e.message||"Cloudflare API error").join("; ")||"Cloudflare could not provision this custom hostname.";
+            }
+          }catch{sslStatus="error";edgeMessage="Could not reach the Cloudflare custom-hostname API.";}
+        }
+      }
+      const message=!txtVerified?"TXT ownership record was not found or its token does not match.":!routingVerified?"CNAME does not point to the configured Cloudflare edge target.":edgeMessage;
+      const updated={...domainData,verificationStatus:status,sslStatus,cloudflareHostnameId:cloudflareHostnameId||null,lastCheckedAt:new Date().toISOString(),verificationError:sslStatus==="error"?message:null};
       await env.DB.prepare("UPDATE domains SET verification_status=?,ssl_status=?,data_json=? WHERE id=?").bind(status,sslStatus,JSON.stringify(updated),domainRow.id).run();
       return json({domain:updated,check:{status,sslStatus,txtVerified,routingVerified,message}});
     }
