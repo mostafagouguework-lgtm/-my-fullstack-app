@@ -43,7 +43,7 @@ jobs:
         run: |
           sed -e 's/name = "gog-deploy"/name = "gog-deploy-staging"/' \
               -e "s/REPLACE_WITH_YOUR_D1_DATABASE_ID/$DB_ID/" \
-              -e "s/database_name = \\"gog-deploy\\"/database_name = \\"$DB_NAME\\"/" \
+              -e 's/database_name = "gog-deploy"/database_name = "gog-deploy-staging"/' \\
               -e "s/bucket_name = \"gog-deploy-sites\"/bucket_name = \"$BUCKET\"/" \
               wrangler.toml > wrangler.staging.toml
           sed -i "1i account_id = \"$ACCOUNT_ID\"" wrangler.staging.toml
