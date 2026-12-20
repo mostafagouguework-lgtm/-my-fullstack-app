@@ -67,3 +67,53 @@ The helper functions are primitives, not a complete queue consumer. No productio
 
 - Admin endpoints require a D1 user row with `role='admin'`. This migration does not yet provide a safe first-admin claim or passcode provisioning flow; do not expose admin functionality until that bootstrap is configured securely.
 - Existing Express scrypt password hashes still require a dedicated migration/recovery path; new Worker-created accounts use PBKDF2-SHA256.
+
+
+## Authentication and first administrator
+
+The Worker auth routes now include one-time email verification, password reset, and first-admin claiming:
+
+- Legacy Express passwords use the exact Node scrypt parameters and salt encoding from `server/security/crypto.ts`. After a successful legacy login, the Worker immediately replaces the scrypt value with a fresh PBKDF2-SHA256 hash. Failed guesses never modify the stored hash.
+- New verification and password-reset tokens are random, stored only as SHA-256 hashes in D1, expire, and can be consumed once. Password reset revokes every active session.
+- Email delivery uses the Resend HTTP API. Configure Worker secrets `RESEND_API_KEY` and `EMAIL_FROM`, plus the non-secret `APP_URL` variable. If email is not configured, no reset or verification token is exposed in an API response.
+- First-admin claim requires an authenticated account and `ADMIN_PASSCODE_SHA256` Worker secret containing the SHA-256 hex digest of a strong, one-time passcode. The SQL promotion is conditional on no administrator existing, so concurrent claims cannot create two first administrators. Never store the raw passcode in Git, D1 migrations, or `wrangler.toml`.
+
+Configure secrets with Wrangler (use the staging config when testing staging):
+
+```sh
+npx wrangler secret put ADMIN_PASSCODE_SHA256
+npx wrangler secret put RESEND_API_KEY
+npx wrangler secret put EMAIL_FROM
+```
+
+Set `APP_URL` as a Worker variable to the deployed dashboard origin. For Resend, verify the sender domain before expecting delivery. The email provider account and DNS verification are external prerequisites.
+
+## Custom domains and real HTTPS
+
+After the owner TXT record and CNAME both resolve correctly, the Worker can create or refresh a Cloudflare for SaaS custom-hostname record through the Cloudflare API. A hostname is only routed to a project after Cloudflare reports both the custom hostname and its certificate as active. The Worker then maps that hostname to the published project in D1 and serves its files from R2.
+
+Required Worker secrets:
+
+- `CF_API_TOKEN`: scoped to the hosting zone with permission to read the zone and create/read custom hostnames / manage SSL for SaaS.
+- `CF_ZONE_ID`: the zone ID where Cloudflare for SaaS custom hostnames are enabled.
+
+Optional Worker variable:
+
+- `CF_CUSTOM_HOSTNAME_TARGET`: the exact CNAME target customers must use. If omitted, the platform uses `edge.<baseDomain>` from platform configuration.
+
+Cloudflare for SaaS must already be enabled for the hosting zone and its fallback origin must be configured to this Worker/hosting edge. DNS alone does not create a custom hostname or issue a certificate. The API reports `pending`, `awaiting_edge_config`, or `error` until Cloudflare confirms the active edge and TLS state. Apex domains generally require provider-supported flattening/ALIAS rather than a conventional CNAME; follow the DNS instructions shown by the provider.
+
+## Live staging test
+
+`.github/workflows/cloudflare-live-smoke.yml` is a manually triggered integration workflow. It builds and deploys an isolated staging Worker, applies migrations to a dedicated remote D1 database, registers a test account, uploads a ZIP, waits for the scheduled queue consumer, and fetches the published page from R2 through the live Worker.
+
+Before running it, create a dedicated non-production D1 database and R2 bucket and configure these repository Actions secrets:
+
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+- `CF_STAGING_D1_DATABASE_NAME`
+- `CF_STAGING_D1_DATABASE_ID`
+- `CF_STAGING_R2_BUCKET`
+- `CF_STAGING_WORKER_URL` (the workers.dev URL for `gog-deploy-staging`)
+
+Run the workflow manually from the Actions tab. It intentionally does not target the production database or bucket. The workflow has not been run against a live account until its run is explicitly green. Domain provisioning additionally requires the Cloudflare for SaaS secrets above and a zone configured for custom hostnames.
