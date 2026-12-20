@@ -48,7 +48,7 @@ for (const user of legacy.users) {
   const status = user.status === "suspended" ? "suspended" : user.status === "active" ? "active" : null;
   if (!role || !status) throw new Error("Unsupported role/status for legacy user " + id + ".");
   const passwordHash = requiredString(user.passwordHash, "passwordHash for " + email, 512);
-  if (!/^(scrypt:[a-f0-9]+:[a-f0-9]+|pbkdf2-sha256\$[a-f0-9]+\$[a-f0-9]+)$/i.test(passwordHash)) {
+  if (!/^(scrypt:[a-f0-9]{32}:[a-f0-9]{128}|pbkdf2-sha256:[0-9]{6}:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+)$/i.test(passwordHash)) {
     throw new Error("Unrecognized password hash format for " + email + "; refusing to import it.");
   }
   const planId = requiredString(user.planId || "plan_free", "planId for " + email, 128);
