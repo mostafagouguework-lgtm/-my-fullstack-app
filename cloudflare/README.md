@@ -105,7 +105,7 @@ Cloudflare for SaaS must already be enabled for the hosting zone and its fallbac
 
 ## Live staging test
 
-`.github/workflows/cloudflare-live-smoke.yml` is a manually triggered integration workflow. It builds and deploys an isolated staging Worker, applies migrations to a dedicated remote D1 database, registers a test account, uploads a ZIP, waits for the scheduled queue consumer, and fetches the published page from R2 through the live Worker.
+`.github/workflows/cloudflare-live-smoke.yml` is an opt-in integration workflow. It builds and deploys an isolated staging Worker, applies migrations to a dedicated remote D1 database, registers a test account, uploads a ZIP, waits for the scheduled queue consumer, and fetches the published page from R2 through the live Worker.
 
 Before running it, create a dedicated non-production D1 database named `gog-deploy-staging` and a separate R2 bucket. Set `CF_STAGING_D1_DATABASE_NAME` to exactly `gog-deploy-staging`, then configure these repository Actions secrets:
 
