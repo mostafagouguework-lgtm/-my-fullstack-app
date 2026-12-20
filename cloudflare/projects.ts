@@ -174,6 +174,99 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
       hasEnvAdminPasscode:false,hasAdminUser:(admin?.count||0)>0});
   }
 
+  if(path==="/api/admin/overview"||path==="/api/admin/users"||path.startsWith("/api/admin/users/")||path.startsWith("/api/admin/plans/")||path==="/api/admin/config"){
+    if(user.role!=="admin")return json({error:"Administrator access required."},403);
+    if(path==="/api/admin/overview"&&request.method==="GET"){
+      const [users,active,suspended,projects,deployments,published,failed,storage,domains,queued,processing,processed,plans,config,activity,failures]=await Promise.all([
+        env.DB.prepare("SELECT COUNT(*) AS count FROM users").first<{count:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM users WHERE status='active'").first<{count:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM users WHERE status='suspended'").first<{count:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM projects").first<{count:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM deployments").first<{count:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM deployments WHERE status='published'").first<{count:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM deployments WHERE status='failed'").first<{count:number}>(),
+        env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files").first<{bytes:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM domains").first<{count:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM deployment_jobs WHERE status='queued'").first<{count:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM deployment_jobs WHERE status='processing'").first<{count:number}>(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM deployment_jobs WHERE status='completed'").first<{count:number}>(),
+        env.DB.prepare("SELECT id,slug,data_json FROM plans ORDER BY rowid ASC").all<{id:string;slug:string;data_json:string}>(),
+        env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>(),
+        env.DB.prepare("SELECT id,user_id,action,created_at,data_json FROM activity_logs ORDER BY created_at DESC LIMIT 20").all<{id:string;user_id:string;action:string;created_at:string;data_json:string}>(),
+        env.DB.prepare("SELECT id,project_id,user_id,version,status,created_at,data_json FROM deployments WHERE status='failed' ORDER BY created_at DESC LIMIT 12").all<DeploymentRow>()
+      ]);
+      const settings=parse<Record<string,unknown>>(config?.data_json||"{}",{});
+      return json({stats:{totalUsers:users?.count||0,activeUsers:active?.count||0,suspendedUsers:suspended?.count||0,totalProjects:projects?.count||0,totalDeployments:deployments?.count||0,successfulDeployments:published?.count||0,failedDeployments:failed?.count||0,totalStorageBytes:storage?.bytes||0,totalDomains:domains?.count||0,queue:{queued:queued?.count||0,active:processing?.count||0,totalProcessed:processed?.count||0}},
+        plans:(plans.results||[]).map(p=>parse<Record<string,unknown>>(p.data_json,{})),
+        platformConfig:{paymentsEnabled:settings.paymentsEnabled===true,smtpConfigured:settings.smtpConfigured===true,baseDomain:settings.baseDomain||"",publicSitesBaseUrl:settings.publicSitesBaseUrl||"",registrationOpen:settings.registrationOpen===true,maintenanceMode:settings.maintenanceMode===true,maxUploadBytesDefault:settings.maxUploadBytesDefault||26214400,maxFilesPerDeploymentDefault:settings.maxFilesPerDeploymentDefault||500,updatedAt:settings.updatedAt||null},
+        recentActivity:(activity.results||[]).map(a=>({...parse<Record<string,unknown>>(a.data_json,{}),id:a.id,userId:a.user_id,action:a.action,createdAt:a.created_at})),
+        recentFailures:(failures.results||[]).map(d=>({id:d.id,projectId:d.project_id,version:d.version,errorMessage:parse<Record<string,unknown>>(d.data_json,{}).errorMessage||null,createdAt:d.created_at}))});
+    }
+    if(path==="/api/admin/users"&&request.method==="GET"){
+      const rows=await env.DB.prepare("SELECT id,email,role,status,plan_id,data_json,created_at,updated_at FROM users ORDER BY created_at DESC").all<AuthUser>();
+      const users=(rows.results||[]).map(row=>{
+        const data=parse<Record<string,unknown>>(row.data_json,{});
+        return {id:row.id,email:row.email,displayName:data.displayName||row.email,role:row.role,status:row.status,planId:row.plan_id,emailVerified:Boolean(data.emailVerified),avatarUrl:data.avatarUrl||null,bio:data.bio||"",createdAt:row.created_at,lastLoginAt:data.lastLoginAt||null};
+      });
+      const metrics=await env.DB.prepare("SELECT user_id,COUNT(DISTINCT project_id) AS projects,COUNT(DISTINCT deployment_id) AS deployments,COALESCE(SUM(size),0) AS bytes FROM deployment_files GROUP BY user_id").all<{user_id:string;projects:number;deployments:number;bytes:number}>();
+      const map=new Map((metrics.results||[]).map(m=>[m.user_id,m]));
+      const projectCounts=await env.DB.prepare("SELECT user_id,COUNT(*) AS count FROM projects GROUP BY user_id").all<{user_id:string;count:number}>();
+      const deploymentCounts=await env.DB.prepare("SELECT user_id,COUNT(*) AS count FROM deployments GROUP BY user_id").all<{user_id:string;count:number}>();
+      const pc=new Map((projectCounts.results||[]).map(x=>[x.user_id,x.count])),dc=new Map((deploymentCounts.results||[]).map(x=>[x.user_id,x.count]));
+      return json({users:users.map(u=>({ ...u,projectCount:pc.get(u.id)||0,deploymentCount:dc.get(u.id)||0,storageUsedBytes:map.get(u.id)?.bytes||0 }))});
+    }
+    const adminUserMatch=path.match(/^\/api\/admin\/users\/([^/]+)$/);
+    if(adminUserMatch&&request.method==="PATCH"){
+      let body:Record<string,unknown>;try{body=await request.json() as Record<string,unknown>;}catch{return json({error:"Invalid JSON body."},400);}
+      const target=await env.DB.prepare("SELECT id,email,role,status,plan_id,data_json FROM users WHERE id=?").bind(adminUserMatch[1]).first<AuthUser>();
+      if(!target)return json({error:"User not found."},404);
+      if(body.status==="suspended"||body.status==="active"){
+        if(target.id===user.id&&body.status==="suspended")return json({error:"You cannot suspend your own administrator account."},400);
+        target.status=body.status;
+        if(body.status==="suspended")await env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(target.id).run();
+      }
+      if(body.planId!==undefined){
+        const plan=await env.DB.prepare("SELECT id FROM plans WHERE id=?").bind(String(body.planId)).first<{id:string}>();
+        if(!plan)return json({error:"Selected plan does not exist."},400);
+        target.plan_id=plan.id;
+      }
+      if(body.role==="user"||body.role==="admin"){
+        if(target.id===user.id&&body.role!=="admin")return json({error:"You cannot remove your own administrator role."},400);
+        target.role=body.role;
+      }
+      const now=new Date().toISOString();
+      await env.DB.prepare("UPDATE users SET role=?,status=?,plan_id=?,updated_at=? WHERE id=?").bind(target.role,target.status,target.plan_id,now,target.id).run();
+      await env.DB.prepare("INSERT INTO activity_logs (id,user_id,action,created_at,data_json) VALUES (?,?,?,?,?)").bind(newId("act"),user.id,"admin.user_updated",now,JSON.stringify({summary:"Administrator updated "+target.email,subjectUserId:target.id,status:target.status,planId:target.plan_id,role:target.role})).run();
+      const data=parse<Record<string,unknown>>(target.data_json,{});
+      return json({user:{id:target.id,email:target.email,displayName:data.displayName||target.email,role:target.role,status:target.status,planId:target.plan_id,emailVerified:Boolean(data.emailVerified),avatarUrl:data.avatarUrl||null,bio:data.bio||"",createdAt:target.created_at,lastLoginAt:data.lastLoginAt||null}});
+    }
+    const planMatch=path.match(/^\/api\/admin\/plans\/([^/]+)$/);
+    if(planMatch&&request.method==="PATCH"){
+      let body:Record<string,unknown>;try{body=await request.json() as Record<string,unknown>;}catch{return json({error:"Invalid JSON body."},400);}
+      const row=await env.DB.prepare("SELECT id,data_json FROM plans WHERE id=?").bind(planMatch[1]).first<{id:string;data_json:string}>();
+      if(!row)return json({error:"Plan not found."},404);
+      const plan=parse<Record<string,unknown>>(row.data_json,{});
+      if(typeof body.priceMonthlyCents==="number"&&body.priceMonthlyCents>=0)plan.priceMonthlyCents=Math.floor(body.priceMonthlyCents);
+      if(typeof body.projectLimit==="number"&&body.projectLimit>=1)plan.projectLimit=Math.floor(body.projectLimit);
+      const now=new Date().toISOString();plan.updatedAt=now;
+      await env.DB.prepare("UPDATE plans SET data_json=?,updated_at=? WHERE id=?").bind(JSON.stringify(plan),now,row.id).run();
+      return json({plan});
+    }
+    if(path==="/api/admin/config"&&request.method==="PATCH"){
+      let body:Record<string,unknown>;try{body=await request.json() as Record<string,unknown>;}catch{return json({error:"Invalid JSON body."},400);}
+      const row=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
+      const settings=parse<Record<string,unknown>>(row?.data_json||"{}",{});
+      if(typeof body.registrationOpen==="boolean")settings.registrationOpen=body.registrationOpen;
+      if(typeof body.maintenanceMode==="boolean")settings.maintenanceMode=body.maintenanceMode;
+      if(typeof body.maxUploadBytesDefault==="number"&&body.maxUploadBytesDefault>=1048576)settings.maxUploadBytesDefault=Math.floor(body.maxUploadBytesDefault);
+      if(typeof body.maxFilesPerDeploymentDefault==="number"&&body.maxFilesPerDeploymentDefault>=10)settings.maxFilesPerDeploymentDefault=Math.floor(body.maxFilesPerDeploymentDefault);
+      const now=new Date().toISOString();settings.updatedAt=now;
+      await env.DB.prepare("INSERT INTO platform_config (id,data_json,updated_at) VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET data_json=excluded.data_json,updated_at=excluded.updated_at").bind(JSON.stringify(settings),now).run();
+      return json({platformConfig:settings});
+    }
+    return json({error:"Admin endpoint not found."},404);
+  }
+
   if(path==="/api/team"&&request.method==="GET"){
     const rows=await env.DB.prepare("SELECT id,owner_id,email,status,data_json FROM team_members WHERE owner_id=? ORDER BY rowid DESC").bind(user.id).all<{id:string;owner_id:string;email:string;status:string;data_json:string}>();
     const planRow=await env.DB.prepare("SELECT data_json FROM plans WHERE id=?").bind(user.plan_id).first<{data_json:string}>();
