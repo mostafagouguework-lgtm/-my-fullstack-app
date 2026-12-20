@@ -57,16 +57,21 @@ function securityHeaders(headers: Headers, contentType: string, isHtml: boolean)
   return headers;
 }
 
-async function servePublishedSite(request: Request, env: Env, slug: string, rawPath: string): Promise<Response> {
+async function servePublishedSite(request: Request, env: Env, slug: string, rawPath: string, version?: number): Promise<Response> {
   const project = await env.DB.prepare(
     "SELECT id, production_deployment_id, data_json FROM projects WHERE slug = ? COLLATE NOCASE LIMIT 1"
   ).bind(slug).first<{ id: string; production_deployment_id: string | null; data_json: string }>();
 
-  if (!project?.production_deployment_id) return notFound();
+  if (!project) return notFound();
+  if (version === undefined && !project.production_deployment_id) return notFound();
 
-  const deployment = await env.DB.prepare(
-    "SELECT id, status FROM deployments WHERE id = ? AND project_id = ? LIMIT 1"
-  ).bind(project.production_deployment_id, project.id).first<{ id: string; status: string }>();
+  const deployment = version === undefined
+    ? await env.DB.prepare(
+        "SELECT id, status FROM deployments WHERE id = ? AND project_id = ? LIMIT 1"
+      ).bind(project.production_deployment_id, project.id).first<{ id: string; status: string }>()
+    : await env.DB.prepare(
+        "SELECT id, status FROM deployments WHERE project_id = ? AND version = ? LIMIT 1"
+      ).bind(project.id, version).first<{ id: string; status: string }>();
 
   if (!deployment || deployment.status !== "published") return notFound();
 
@@ -102,6 +107,21 @@ async function servePublishedSite(request: Request, env: Env, slug: string, rawP
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const versionMatch = url.pathname.match(/^\/sites\/([a-z0-9-]+)\/v\/(\d+)(?:\/(.*))?$/i);
+    if (versionMatch) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response("Method not allowed.", { status: 405, headers: { Allow: "GET, HEAD" } });
+      }
+      const slug = versionMatch[1].toLowerCase();
+      const version = Number(versionMatch[2]);
+      const path = versionMatch[3] || "";
+      if (!path && !url.pathname.endsWith("/")) {
+        url.pathname += "/";
+        return Response.redirect(url.toString(), 301);
+      }
+      return servePublishedSite(request, env, slug, path, version);
+    }
+
     const match = url.pathname.match(/^\/sites\/([a-z0-9-]+)(?:\/(.*))?$/i);
 
     if (match) {
