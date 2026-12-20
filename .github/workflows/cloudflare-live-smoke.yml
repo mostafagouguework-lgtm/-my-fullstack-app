@@ -94,6 +94,7 @@ jobs:
           set -euo pipefail
           BASE="${WORKER_URL%/}"
           curl -fsS "$BASE/api/config/public" | jq -e '.registrationOpen == true'
+          curl -fsS "$BASE/api/health" | jq -e '.status == "ok" and .database == "ok"'
           EMAIL="gog-smoke-${GITHUB_RUN_ID}@example.com"
           curl -fsS -c /tmp/gog-cookies.txt -H 'Content-Type: application/json' \
             -d "{\"email\":\"$EMAIL\",\"displayName\":\"Cloudflare Smoke\",\"password\":\"SmokePass-2026!\"}" \
@@ -101,6 +102,8 @@ jobs:
           curl -fsS -b /tmp/gog-cookies.txt "$BASE/api/domains" | jq -e '.domains | length == 0'
           curl -fsS -b /tmp/gog-cookies.txt "$BASE/api/team" | jq -e '.members | length == 0'
           curl -fsS -b /tmp/gog-cookies.txt "$BASE/api/notifications" | jq -e '.notifications | type == "array"'
+          curl -fsS -b /tmp/gog-cookies.txt "$BASE/api/starter-zip" -o /tmp/gog-starter-site.zip
+          unzip -t /tmp/gog-starter-site.zip >/dev/null
           ADMIN_STATUS=$(curl -sS -o /tmp/gog-admin-response.json -w '%{http_code}' -b /tmp/gog-cookies.txt "$BASE/api/admin/overview")
           test "$ADMIN_STATUS" = "403"
           mkdir -p /tmp/gog-site
