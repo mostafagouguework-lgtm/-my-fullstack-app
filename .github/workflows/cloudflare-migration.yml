@@ -70,6 +70,7 @@ jobs:
           if (!deployments.includes('attempt-${job.attempts}')) throw new Error('Deployment attempt objects must use isolated R2 keys.');
           if (!deployments.includes('failureResult === "not_owned"')) throw new Error('Stale deployment workers must not mutate newer deployment state.');
           if (!deployments.includes('WHERE ${leaseGuard}')) throw new Error('Deployment publication writes must be guarded by the active lease.');
+          if (!deployments.includes('i += 200') || !deployments.includes('json_each(?)')) throw new Error('Deployment metadata writes must use bounded JSON chunks to respect D1 binding limits.');
           if (projects.includes('hasEnvAdminPasscode:false')) throw new Error('Public config must reflect the configured first-admin secret.');
           if (projects.includes('smtpConfigured:settings.smtpConfigured===true')) throw new Error('Public config must reflect Worker email environment bindings.');
           if (!projects.includes('hasEnvAdminPasscode:typeof env.ADMIN_PASSCODE_SHA256')) throw new Error('Missing first-admin secret readiness check.');
