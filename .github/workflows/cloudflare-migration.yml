@@ -129,5 +129,43 @@ jobs:
           assert(rejected, 'Archive exceeding the expanded-size limit was accepted.');
           console.log('ZIP path, payload, collision, and expansion-limit validation tests passed.');
           NODE
+      - name: Test legacy Express account migration export
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import { spawnSync } from 'node:child_process';
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gog-user-migration-'));
+          const input = path.join(dir, 'db.json');
+          const output = path.join(dir, 'express-users-import.sql');
+          const scrypt = 'scrypt:' + 'a'.repeat(32) + ':' + 'b'.repeat(128);
+          const pbkdf2 = 'pbkdf2-sha256:210000:c2FsdA:ZGlnaWVzdA';
+          const fixture = {
+            plans: [{id:'plan_free',name:'Free',slug:'free',updatedAt:'2026-01-01T00:00:00.000Z'}],
+            users: [
+              {id:'usr_legacy',email:'legacy@example.test',displayName:'Legacy User',passwordHash:scrypt,role:'user',status:'active',planId:'plan_free',emailVerified:true,createdAt:'2026-01-01T00:00:00.000Z'},
+              {id:'usr_modern',email:'modern@example.test',displayName:'Modern User',passwordHash:pbkdf2,role:'user',status:'active',planId:'plan_free',emailVerified:false,createdAt:'2026-01-01T00:00:00.000Z'}
+            ],
+            sessions:[{tokenHash:'must-not-export'}]
+          };
+          fs.writeFileSync(input, JSON.stringify(fixture));
+          const script = path.resolve('scripts/migrate-express-users-to-d1.mjs');
+          const result = spawnSync(process.execPath, [script,input,output], {encoding:'utf8'});
+          if (result.status !== 0) throw new Error('Valid legacy users failed migration export: ' + result.stderr);
+          const sql = fs.readFileSync(output,'utf8');
+          if (!sql.includes(scrypt) || !sql.includes(pbkdf2)) throw new Error('Password hashes were not preserved.');
+          if (sql.includes('must-not-export')) throw new Error('Legacy session tokens must not be exported.');
+          if ((fs.statSync(output).mode & 0o077) !== 0) throw new Error('Migration SQL file permissions are too broad.');
+          const overwrite = spawnSync(process.execPath,[script,input,output],{encoding:'utf8'});
+          if (overwrite.status === 0) throw new Error('Existing SQL export was overwritten.');
+          fixture.users[0].passwordHash = 'plaintext-password';
+          const invalidInput = path.join(dir,'invalid.json');
+          fs.writeFileSync(invalidInput,JSON.stringify(fixture));
+          const invalid = spawnSync(process.execPath,[script,invalidInput,path.join(dir,'invalid.sql')],{encoding:'utf8'});
+          if (invalid.status === 0) throw new Error('Unknown password hash format was accepted.');
+          fs.rmSync(dir,{recursive:true,force:true});
+          console.log('Legacy account export preserves supported hashes and protects temporary SQL output.');
+          NODE
       - name: Bundle Cloudflare Worker
         run: npx esbuild cloudflare/worker.ts --bundle --platform=browser --format=esm --outfile=/tmp/gog-deploy-worker.js
