@@ -75,9 +75,38 @@ function cleanZipPath(name: string): string | null {
   return normalized;
 }
 
+function inspectRawZipNames(data: Uint8Array): void {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let inspected = 0;
+  for (let offset = 0; offset + 4 <= data.length; offset++) {
+    const signature = view.getUint32(offset, true);
+    if (signature === 0x04034b50 && offset + 30 <= data.length) {
+      const nameLength = view.getUint16(offset + 26, true);
+      const extraLength = view.getUint16(offset + 28, true);
+      const start = offset + 30;
+      if (start + nameLength + extraLength > data.length) throw new Error("Malformed ZIP local header.");
+      const rawName = decoder.decode(data.subarray(start, start + nameLength));
+      if (!cleanZipPath(rawName)) throw new Error(`Unsafe ZIP entry path: ${rawName.slice(0,120)}`);
+      inspected++;
+    } else if (signature === 0x02014b50 && offset + 46 <= data.length) {
+      const nameLength = view.getUint16(offset + 28, true);
+      const extraLength = view.getUint16(offset + 30, true);
+      const commentLength = view.getUint16(offset + 32, true);
+      const start = offset + 46;
+      if (start + nameLength + extraLength + commentLength > data.length) throw new Error("Malformed ZIP central directory entry.");
+      const rawName = decoder.decode(data.subarray(start, start + nameLength));
+      if (!cleanZipPath(rawName)) throw new Error(`Unsafe ZIP entry path: ${rawName.slice(0,120)}`);
+      inspected++;
+    }
+  }
+  if (!inspected) throw new Error("No valid ZIP entry headers found.");
+}
+
 async function extractArchive(bytes: ArrayBuffer, maxFiles: number, maxExpanded: number): Promise<ValidFile[]> {
   const data = new Uint8Array(bytes);
   if (data.length < 4 || data[0] !== 0x50 || data[1] !== 0x4b) throw new Error("Invalid ZIP archive.");
+  inspectRawZipNames(data);
   const zip = await JSZip.loadAsync(data, { checkCRC32: true });
   const entries: Array<{ raw: string; file: JSZip.JSZipObject }> = [];
   for (const [raw, file] of Object.entries(zip.files)) {
@@ -188,7 +217,10 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
 
   let files: ValidFile[];
   try { files = await extractArchive(await archive.arrayBuffer(),Math.min(5000,Number(plan.maxFilesPerDeployment || 1000)),Math.min(expandedLimit-(used?.bytes||0),100*1024*1024)); }
-  catch (error) { return response({error:error instanceof Error ? error.message : "ZIP validation failed."},400); }
+  catch (error) {
+    if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
+    return response({error:error instanceof Error ? error.message : "ZIP validation failed."},400);
+  }
 
   const maxVersion = await env.DB.prepare("SELECT COALESCE(MAX(version),0) AS version FROM deployments WHERE project_id = ?").bind(project.id).first<{version:number}>();
   const version = (maxVersion?.version || 0)+1;
@@ -242,6 +274,8 @@ async function processOneJob(env: Env): Promise<void> {
     if ((userUsage?.bytes||0)+total > maxExpanded) throw new Error("Deployment exceeds the remaining account storage quota.");
     await extendDeploymentLease(env.DB,job.id,240);
     for (const file of files) {
+      const stillOwned = await extendDeploymentLease(env.DB,job.id,240);
+      if (!stillOwned) throw new Error("Deployment processing lease was lost.");
       const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/${file.path}`;
       await env.SITES.put(key,file.bytes,{httpMetadata:{contentType:file.contentType,cacheControl:file.contentType.startsWith("text/html")?"no-cache":"public, max-age=3600"}});
       createdKeys.push(key);
@@ -265,7 +299,7 @@ async function processOneJob(env: Env): Promise<void> {
     if ((results[files.length+2]?.meta?.changes ?? 0) !== 1) throw new Error("Deployment lease was lost before publication could be committed.");
     await env.SITES.delete(job.archive_object_key);
   } catch (error) {
-    await env.SITES.delete(createdKeys);
+    if (createdKeys.length) await env.SITES.delete(createdKeys);
     await failDeploymentJob(env.DB,job.id,error instanceof Error ? error.message : "Unknown deployment processing error.");
     const message = error instanceof Error ? error.message : "Deployment failed.";
     const now = new Date().toISOString();
