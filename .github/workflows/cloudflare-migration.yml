@@ -27,6 +27,23 @@ jobs:
         run: npm run build
       - name: Type-check project
         run: npm run lint
+      - name: Test legacy scrypt verification and automatic PBKDF2 upgrade primitives
+        run: |
+          node --import tsx --input-type=module <<'NODE'
+          import { scrypt as scryptCallback } from 'node:crypto';
+          import { promisify } from 'node:util';
+          import { hashPassword, verifyPassword } from './cloudflare/auth.ts';
+          const derive = promisify(scryptCallback);
+          const salt = '0123456789abcdef0123456789abcdef';
+          const digest = await derive('legacy-test-password', salt, 64);
+          const legacyHash = 'scrypt:' + salt + ':' + digest.toString('hex');
+          if (await verifyPassword('legacy-test-password', legacyHash) !== 'valid') throw new Error('Legacy scrypt password was not verified.');
+          if (await verifyPassword('wrong-password', legacyHash) !== 'invalid') throw new Error('Incorrect legacy password was accepted.');
+          const modernHash = await hashPassword('modern-test-password');
+          if (await verifyPassword('modern-test-password', modernHash) !== 'valid') throw new Error('PBKDF2 password was not verified.');
+          if (await verifyPassword('wrong-password', modernHash) !== 'invalid') throw new Error('Incorrect PBKDF2 password was accepted.');
+          console.log('Legacy scrypt verification and PBKDF2 verification passed.');
+          NODE
       - name: Apply all D1 migrations to SQLite
         run: |
           for migration in migrations/*.sql; do
