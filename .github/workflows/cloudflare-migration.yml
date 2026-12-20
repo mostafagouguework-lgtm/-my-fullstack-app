@@ -140,7 +140,7 @@ jobs:
           const input = path.join(dir, 'db.json');
           const output = path.join(dir, 'express-users-import.sql');
           const scrypt = 'scrypt:' + 'a'.repeat(32) + ':' + 'b'.repeat(128);
-          const pbkdf2 = 'pbkdf2-sha256:210000:c2FsdA:ZGlnaWVzdA';
+          const pbkdf2 = 'pbkdf2-sha256:310000:c2FsdA:ZGlnaWVzdA';
           const fixture = {
             plans: [{id:'plan_free',name:'Free',slug:'free',updatedAt:'2026-01-01T00:00:00.000Z'}],
             users: [
