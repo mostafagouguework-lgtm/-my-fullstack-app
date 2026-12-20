@@ -475,6 +475,8 @@ export async function handleAuthRequest(request: Request, env: AuthEnv): Promise
     if (!env.ADMIN_PASSCODE_SHA256 || !/^[a-f0-9]{64}$/i.test(env.ADMIN_PASSCODE_SHA256)) return json({ error: "Administrator bootstrap is not configured." }, 503);
     const token = getToken(request); const user = token ? await getSessionUser(db, token) : null;
     if (!user) return json({ error: "Sign in to the account you want to promote first." }, 401);
+    const claimUserData = JSON.parse(user.data_json) as StoredUserData;
+    if (claimUserData.emailVerified !== true) return json({ error: "Verify your email address before claiming administrator access." }, 403);
     let body: Record<string, unknown>;
     try { body = await request.json() as Record<string, unknown>; } catch { return json({ error: "Invalid JSON body." }, 400); }
     const supplied = await sha256Hex(String(body.passcode || ""));
