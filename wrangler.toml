@@ -19,3 +19,6 @@ bucket_name = "gog-deploy-sites"
 
 [observability]
 enabled = true
+
+[triggers]
+crons = ["* * * * *"]
