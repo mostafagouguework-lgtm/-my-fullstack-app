@@ -96,18 +96,17 @@ export function NewDeploymentView({
 
     setSubmitting(true);
     try {
-      const formData = new FormData();
-      formData.append('archive', file);
-
+      const uploadHeaders = { 'Content-Type': 'application/zip' };
       if (mode === 'existing') {
         if (!selectedProjectId) {
           setError('Choose a target project to deploy into.');
           setSubmitting(false);
           return;
         }
+        const params = new URLSearchParams({ filename: file.name });
         const res = await apiFetch<{ deployment: DeploymentSummary }>(
-          `/api/projects/${selectedProjectId}/deploy`,
-          { method: 'POST', body: formData }
+          `/api/projects/${selectedProjectId}/deploy?${params.toString()}`,
+          { method: 'POST', body: file, headers: uploadHeaders }
         );
         onNotify('success', `Deployment v${res.deployment.version} queued for processing.`);
         onDeployed(res.deployment.id);
@@ -117,14 +116,16 @@ export function NewDeploymentView({
           setSubmitting(false);
           return;
         }
-        formData.append('name', name.trim());
-        formData.append('slug', slug.trim() || slugify(name));
-        formData.append('description', description.trim());
-        formData.append('spaFallback', String(spaFallback));
-
+        const params = new URLSearchParams({
+          name: name.trim(),
+          slug: slug.trim() || slugify(name),
+          description: description.trim(),
+          spaFallback: String(spaFallback),
+          filename: file.name,
+        });
         const res = await apiFetch<{ project: ProjectSummary; deployment: DeploymentSummary }>(
-          '/api/projects/create-and-deploy',
-          { method: 'POST', body: formData }
+          `/api/projects/create-and-deploy?${params.toString()}`,
+          { method: 'POST', body: file, headers: uploadHeaders }
         );
         onNotify('success', `Created "${res.project.name}" and queued deployment v${res.deployment.version}.`);
         onDeployed(res.deployment.id);
