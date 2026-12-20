@@ -296,7 +296,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
   }
   const plan = await getPlan(env.DB,user);
   const maxBytes = Math.min(25*1024*1024, Math.max(1, Number(plan.maxUploadBytes || 25*1024*1024)));
-  if (archiveSize <= 0) { await cancelArchiveStream(); return response({error:"A known ZIP upload size is required. Please retry the upload."},411); }
+  if (!Number.isSafeInteger(archiveSize) || archiveSize <= 0) { await cancelArchiveStream(); return response({error:"A valid ZIP upload size is required. Please retry the upload."},411); }
   if (archiveSize > maxBytes) { await cancelArchiveStream(); return response({error:`Archive exceeds the upload limit of ${Math.round(maxBytes/1048576)} MB.`},413); }
   const monthStart = new Date();
   monthStart.setUTCDate(1); monthStart.setUTCHours(0,0,0,0);
