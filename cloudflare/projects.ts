@@ -435,6 +435,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
                 ssl?:{
                   status?:string;
                   validation_records?:Array<{txt_name?:string;txt_value?:string;cname?:string;cname_target?:string;http_url?:string;http_body?:string;status?:string}>;
+                  validation_errors?:Array<{message?:string}>;
                   dcv_delegation_records?:Array<{cname?:string;cname_target?:string;txt_name?:string;txt_value?:string;http_url?:string;http_body?:string;status?:string}>;
                 };
               };
@@ -467,7 +468,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
                 if(record.http_url&&record.http_body)upsertDnsRecord({type:"HTTP",name:record.http_url,value:record.http_body,purpose:"Cloudflare TLS HTTP validation challenge"});
               }
               domainData.dnsRecords=dnsRecords;
-              domainData.cloudflareVerificationErrors=cf.result.verification_errors||[];
+              domainData.cloudflareVerificationErrors=[...(cf.result.verification_errors||[]),...(cf.result.ssl?.validation_errors||[]).map(error=>String(error.message||"Cloudflare certificate validation error"))];
               edgeMessage=sslStatus==="active"?"Cloudflare custom hostname and TLS certificate are active.":"Cloudflare accepted the hostname; add any additional Cloudflare validation records shown below, then verify again.";
             }else{
               sslStatus="failed";
