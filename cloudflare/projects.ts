@@ -321,7 +321,6 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     if(!row)return json({error:"User not found."},404);
     const data=parse<Record<string,unknown>>(row.data_json,{});
     const verdict=await verifyPassword(current,String(data.passwordHash||""));
-    if(verdict==="legacy_reset_required")return json({error:"This account uses the legacy password format. Use the password recovery flow before changing it here."},409);
     if(verdict!=="valid")return json({error:"Current password is incorrect."},401);
     data.passwordHash=await hashPassword(next);
     const now=new Date().toISOString();
