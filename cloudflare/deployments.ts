@@ -70,7 +70,7 @@ export function cleanZipPath(name: string): string | null {
   const normalized = parts.join("/");
   if (!normalized || normalized.length > 500) return null;
   const blockedDirectories = new Set([".git",".svn",".hg",".ssh",".aws",".azure","__macosx","node_modules"]);
-  if (parts.some(part => blockedDirectories.has(part.toLowerCase()))) return null;
+  if (parts.some(part => blockedDirectories.has(part.toLowerCase()) || part.toLowerCase().startsWith(".env"))) return null;
   const base = parts[parts.length - 1].toLowerCase();
   if (base === ".ds_store") return null;
   if (base.startsWith(".env") || [".gitignore",".npmrc",".htaccess",".htpasswd","wrangler.toml","package.json","package-lock.json","web.config","id_rsa","id_ed25519"].includes(base)) return null;
