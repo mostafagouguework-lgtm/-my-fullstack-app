@@ -251,7 +251,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
   if (rawZipUpload) {
     if (!request.body) return response({error:"ZIP upload body is empty."},400);
     archiveName = (url.searchParams.get("filename") || "site.zip").split(/[\\/]/).pop()!.slice(0,180) || "site.zip";
-    archiveSize = Number(request.headers.get("content-length") || 0);
+    archiveSize = Number(request.headers.get("content-length") || request.headers.get("x-upload-size") || 0);
     const [probeStream, uploadStream] = request.body.tee();
     const reader = probeStream.getReader();
     const prefix = new Uint8Array(4);
