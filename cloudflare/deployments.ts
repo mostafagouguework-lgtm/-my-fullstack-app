@@ -83,7 +83,7 @@ export function cleanZipPath(name: string): string | null {
   return normalized;
 }
 
-function inspectRawZipNames(data: Uint8Array): void {
+function inspectRawZipNames(data: Uint8Array, maxEntries: number): void {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const minOffset = Math.max(0, data.length - 22 - 65535);
   let eocd = -1;
@@ -102,6 +102,7 @@ function inspectRawZipNames(data: Uint8Array): void {
   const centralOffset = view.getUint32(eocd + 16, true);
   if (disk !== 0 || centralDisk !== 0 || diskEntries !== totalEntries) throw new Error("Multi-disk ZIP archives are not supported.");
   if (totalEntries === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) throw new Error("ZIP64 archives are not supported by this deployment tier.");
+  if (totalEntries === 0 || totalEntries > maxEntries) throw new Error("ZIP archive contains too many entries.");
   if (centralOffset + centralSize > eocd || centralOffset > data.length) throw new Error("ZIP central directory is outside the archive bounds.");
   const decoder = new TextDecoder("utf-8", { fatal: false });
   const seenNames = new Set<string>();
@@ -109,6 +110,18 @@ function inspectRawZipNames(data: Uint8Array): void {
   for (let index = 0; index < totalEntries; index++) {
     if (offset + 46 > centralOffset + centralSize || view.getUint32(offset, true) !== 0x02014b50) {
       throw new Error("Malformed ZIP central directory entry.");
+    }
+    const flags = view.getUint16(offset + 8, true);
+    const compressionMethod = view.getUint16(offset + 10, true);
+    const versionMadeBy = view.getUint16(offset + 4, true);
+    const externalAttributes = view.getUint32(offset + 38, true);
+    if ((flags & 0x0001) !== 0 || (flags & 0x0040) !== 0) throw new Error("Encrypted ZIP entries are not supported.");
+    if (compressionMethod !== 0 && compressionMethod !== 8) throw new Error("ZIP uses an unsupported compression method.");
+    const creatorOs = versionMadeBy >>> 8;
+    const unixMode = externalAttributes >>> 16;
+    if (creatorOs === 3) {
+      const fileType = unixMode & 0xf000;
+      if (fileType !== 0 && fileType !== 0x8000 && fileType !== 0x4000) throw new Error("ZIP contains a symbolic link or special filesystem entry.");
     }
     const nameLength = view.getUint16(offset + 28, true);
     const extraLength = view.getUint16(offset + 30, true);
@@ -130,7 +143,7 @@ function inspectRawZipNames(data: Uint8Array): void {
 export async function extractArchive(bytes: ArrayBuffer, maxFiles: number, maxExpanded: number): Promise<ValidFile[]> {
   const data = new Uint8Array(bytes);
   if (data.length < 4 || data[0] !== 0x50 || data[1] !== 0x4b) throw new Error("Invalid ZIP archive.");
-  inspectRawZipNames(data);
+  inspectRawZipNames(data, Math.max(100, maxFiles * 2 + 100));
   const zip = await JSZip.loadAsync(data, { checkCRC32: false });
   const entries: Array<{ raw: string; file: JSZip.JSZipObject }> = [];
   for (const [raw, file] of Object.entries(zip.files)) {
