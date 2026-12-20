@@ -40,6 +40,9 @@ for (const plan of Array.isArray(legacy.plans) ? legacy.plans : []) {
   );
 }
 
+const importedPlanIds = new Set((Array.isArray(legacy.plans) ? legacy.plans : []).map(plan => plan.id));
+for (const id of ["plan_free","plan_pro","plan_business"]) importedPlanIds.add(id);
+
 let imported = 0;
 for (const user of legacy.users) {
   const id = requiredString(user.id, "user.id", 128);
@@ -52,6 +55,7 @@ for (const user of legacy.users) {
     throw new Error("Unrecognized password hash format for " + email + "; refusing to import it.");
   }
   const planId = requiredString(user.planId || "plan_free", "planId for " + email, 128);
+  if (!importedPlanIds.has(planId)) throw new Error("Missing legacy plan " + planId + " for " + email + "; export the complete Express database.");
   const createdAt = typeof user.createdAt === "string" ? user.createdAt : new Date().toISOString();
   const updatedAt = typeof user.updatedAt === "string" ? user.updatedAt : createdAt;
   const data = {
