@@ -35,12 +35,6 @@ jobs:
         run: |
           echo "CLOUDFLARE_API_TOKEN=$CLOUDFLARE_API_TOKEN" >> "$GITHUB_ENV"
           echo "CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_ACCOUNT_ID" >> "$GITHUB_ENV"
-      - name: Apply migrations to the dedicated staging D1 database
-        env:
-          DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
-        run: |
-          npx wrangler d1 migrations apply "$DB_NAME" --remote --directory migrations
-          npx wrangler d1 execute "$DB_NAME" --remote --command "SELECT COUNT(*) AS plans FROM plans;"
       - name: Generate isolated staging Worker configuration
         env:
           DB_ID: ${{ secrets.CF_STAGING_D1_DATABASE_ID }}
@@ -52,6 +46,12 @@ jobs:
               -e "s/bucket_name = \"gog-deploy-sites\"/bucket_name = \"$BUCKET\"/" \
               wrangler.toml > wrangler.staging.toml
           sed -i "1i account_id = \"$ACCOUNT_ID\"" wrangler.staging.toml
+      - name: Apply migrations to the dedicated staging D1 database
+        env:
+          DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
+        run: |
+          npx wrangler d1 migrations apply "$DB_NAME" --remote --directory migrations --config wrangler.staging.toml
+          npx wrangler d1 execute "$DB_NAME" --remote --config wrangler.staging.toml --command "SELECT COUNT(*) AS plans FROM plans;"
       - name: Deploy Worker to the staging environment
         run: npx wrangler deploy --config wrangler.staging.toml
       - name: Verify live Worker, D1 registration, R2 ZIP publish, and site serving
