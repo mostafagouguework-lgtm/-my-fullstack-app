@@ -86,6 +86,11 @@ async function servePublishedSite(request: Request, env: Env, slug: string, rawP
   ).bind(deployment.id, path).first<PublishedFileRow>();
 
   let file = await findFile(assetPath);
+  // Match the existing Express host behavior for directory URLs: /docs/ -> /docs/index.html.
+  if (!file && !assetPath.includes(".")) {
+    file = await findFile(`${assetPath}/index.html`);
+  }
+  // SPA fallback applies only after the directory index lookup has failed.
   if (!file && !assetPath.includes(".") && projectData.spaFallback) {
     assetPath = "index.html";
     file = await findFile(assetPath);
