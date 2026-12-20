@@ -1,5 +1,6 @@
 import type { D1Database } from "./db";
 import { getSessionUser, type AuthUser } from "./auth";
+import { cancelQueuedDeploymentJob } from "./deployment-queue";
 
 interface R2Bucket { delete(keys:string|string[]):Promise<void>; }
 interface Env { DB: D1Database; SITES:R2Bucket; }
@@ -287,7 +288,9 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     const deps=await env.DB.prepare("SELECT id,project_id,user_id,version,status,created_at,data_json FROM deployments WHERE project_id=? ORDER BY version DESC")
       .bind(project.id).all<DeploymentRow>();
     const deployments=(deps.results||[]).map(d=>({...parse<Record<string,unknown>>(d.data_json,{}),id:d.id,projectId:d.project_id,userId:d.user_id,version:d.version,status:d.status,createdAt:d.created_at}));
-    return json({project:projectView(project,deps.results||[],origin),deployments,domains:[]});
+    const domainRows=await env.DB.prepare("SELECT id,project_id,user_id,data_json FROM domains WHERE project_id=? ORDER BY rowid DESC").bind(project.id).all<{id:string;project_id:string;user_id:string;data_json:string}>();
+    const domains=(domainRows.results||[]).map(d=>({...parse<Record<string,unknown>>(d.data_json,{}),id:d.id,projectId:d.project_id,userId:d.user_id}));
+    return json({project:projectView(project,deps.results||[],origin),deployments,domains});
   }
 
   if(path==="/api/deployments"&&request.method==="GET"){
@@ -304,14 +307,48 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     })});
   }
 
-  const deploymentMatch=path.match(/^\/api\/deployments\/([^/]+)$/);
-  if(deploymentMatch&&request.method==="GET"){
+  const deploymentMatch=path.match(/^\/api\/deployments\/([^/]+)(?:\/(cancel|rollback))?$/);
+  if(deploymentMatch){
     const dep=await env.DB.prepare("SELECT id,project_id,user_id,version,status,created_at,data_json FROM deployments WHERE id=? LIMIT 1")
       .bind(deploymentMatch[1]).first<DeploymentRow>();
     if(!dep||(dep.user_id!==user.id&&user.role!=="admin"))return json({error:"Deployment not found."},404);
-    const project=await env.DB.prepare("SELECT slug,production_deployment_id FROM projects WHERE id=?").bind(dep.project_id)
-      .first<{slug:string;production_deployment_id:string|null}>();
-    return json({deployment:{...parse<Record<string,unknown>>(dep.data_json,{}),id:dep.id,projectId:dep.project_id,userId:dep.user_id,version:dep.version,status:dep.status,createdAt:dep.created_at,projectSlug:project?.slug||"",isProduction:project?.production_deployment_id===dep.id}});
+    const project=await env.DB.prepare("SELECT id,user_id,slug,production_deployment_id,data_json,created_at,updated_at FROM projects WHERE id=?").bind(dep.project_id).first<ProjectRow>();
+    if(!project)return json({error:"Project not found."},404);
+    if(deploymentMatch[2]==="cancel"&&request.method==="POST"){
+      const job=await env.DB.prepare("SELECT id,archive_object_key FROM deployment_jobs WHERE deployment_id=? AND user_id=? AND status='queued' LIMIT 1").bind(dep.id,dep.user_id).first<{id:string;archive_object_key:string}>();
+      if(!job||!(await cancelQueuedDeploymentJob(env.DB,job.id)))return json({error:"Only queued deployments can be cancelled."},409);
+      const data=parse<Record<string,unknown>>(dep.data_json,{});
+      data.errorMessage="Deployment cancelled by user.";
+      data.finishedAt=new Date().toISOString();
+      data.logs=[...(Array.isArray(data.logs)?data.logs as unknown[]:[]),{timestamp:new Date().toISOString(),level:"warn",stage:"cancelled",message:"Deployment cancelled before processing."}];
+      await env.DB.prepare("UPDATE deployments SET status='cancelled',data_json=? WHERE id=? AND status='queued'").bind(JSON.stringify(data),dep.id).run();
+      await env.SITES.delete(job.archive_object_key);
+      return json({deployment:{...data,id:dep.id,projectId:dep.project_id,userId:dep.user_id,version:dep.version,status:"cancelled",createdAt:dep.created_at}});
+    }
+    if(deploymentMatch[2]==="rollback"&&request.method==="POST"){
+      if(dep.status!=="published")return json({error:"Only published deployments can be restored as production."},400);
+      const now=new Date().toISOString();
+      const statements=[
+        env.DB.prepare("UPDATE projects SET production_deployment_id=?,updated_at=? WHERE id=? AND user_id=?").bind(dep.id,now,project.id,project.user_id),
+        env.DB.prepare("INSERT INTO activity_logs (id,user_id,action,created_at,data_json) VALUES (?,?,?,?,?)").bind(newId("act"),user.id,"deployment.rollback",now,JSON.stringify({summary:"Restored project to deployment v"+dep.version,projectId:project.id,deploymentId:dep.id,version:dep.version}))
+      ];
+      await env.DB.batch(statements);
+      project.production_deployment_id=dep.id;project.updated_at=now;
+      const deps=await env.DB.prepare("SELECT id,project_id,user_id,version,status,created_at,data_json FROM deployments WHERE project_id=? ORDER BY version DESC").bind(project.id).all<DeploymentRow>();
+      const deployment={...parse<Record<string,unknown>>(dep.data_json,{}),id:dep.id,projectId:dep.project_id,userId:dep.user_id,version:dep.version,status:dep.status,createdAt:dep.created_at,isProduction:true};
+      return json({deployment,project:projectView(project,deps.results||[],origin)});
+    }
+    if(deploymentMatch[2])return json({error:"Method not allowed."},405);
+    if(request.method==="GET"){
+      const data=parse<Record<string,unknown>>(dep.data_json,{});
+      const fileRows=await env.DB.prepare("SELECT id,file_path,size,data_json FROM deployment_files WHERE deployment_id=? ORDER BY file_path ASC").bind(dep.id).all<{id:string;file_path:string;size:number;data_json:string}>();
+      const files=(fileRows.results||[]).map(f=>({id:f.id,filePath:f.file_path,size:f.size,contentType:parse<Record<string,unknown>>(f.data_json,{}).contentType||"application/octet-stream"}));
+      const siblingRows=await env.DB.prepare("SELECT id,project_id,user_id,version,status,created_at,data_json FROM deployments WHERE project_id=? ORDER BY version DESC").bind(dep.project_id).all<DeploymentRow>();
+      const siblings=siblingRows.results||[];
+      const versions=siblings.map(d=>{const item=parse<Record<string,unknown>>(d.data_json,{});return {id:d.id,version:d.version,status:d.status,createdAt:d.created_at,publishedAt:item.publishedAt||null,fileCount:item.fileCount||0,storageSize:item.storageSize||0,isProduction:project.production_deployment_id===d.id};});
+      const enriched={...data,id:dep.id,projectId:dep.project_id,userId:dep.user_id,version:dep.version,status:dep.status,createdAt:dep.created_at,projectSlug:project.slug,isProduction:project.production_deployment_id===dep.id};
+      return json({deployment:enriched,project:projectView(project,siblings,origin),files,versions});
+    }
   }
   return null;
 }
