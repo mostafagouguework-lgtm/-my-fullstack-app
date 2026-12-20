@@ -72,6 +72,7 @@ jobs:
           if (!deployments.includes('WHERE ${leaseGuard}')) throw new Error('Deployment publication writes must be guarded by the active lease.');
           if (!deployments.includes('i += 200') || !deployments.includes('json_each(?)')) throw new Error('Deployment metadata writes must use bounded JSON chunks to respect D1 binding limits.');
           if (!deployments.includes('request.body.tee()') || !deployments.includes('pipeThrough(new TransformStream')) throw new Error('ZIP uploads must stream to R2 with a size guard.');
+          if (!deployments.includes('new FixedLengthStream(archiveSize)')) throw new Error('R2 streaming must declare the exact archive length.');
           if (projects.includes('hasEnvAdminPasscode:false')) throw new Error('Public config must reflect the configured first-admin secret.');
           if (projects.includes('smtpConfigured:settings.smtpConfigured===true')) throw new Error('Public config must reflect Worker email environment bindings.');
           if (!projects.includes('hasEnvAdminPasscode:typeof env.ADMIN_PASSCODE_SHA256')) throw new Error('Missing first-admin secret readiness check.');
