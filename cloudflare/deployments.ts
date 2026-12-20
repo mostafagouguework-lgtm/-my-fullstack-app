@@ -359,20 +359,39 @@ async function processOneJob(env: Env): Promise<void> {
     const leaseStillOwned = await extendDeploymentLease(env.DB,job.id,job.attempts,240);
     if (!leaseStillOwned) throw new Error("Deployment processing lease was lost before database publication.");
     const leaseGuard = "EXISTS (SELECT 1 FROM deployment_jobs WHERE id=? AND status='processing' AND attempts=? AND lease_expires_at > ?)";
-    const statements = files.map(file => {
-      const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/attempt-${job.attempts}/${file.path}`;
-      return env.DB.prepare(`INSERT INTO deployment_files (id,deployment_id,project_id,user_id,object_key,file_path,size,data_json)
-        SELECT ?,?,?,?,?,?,?,? WHERE ${leaseGuard}`)
-        .bind(id("file"),deployment.id,deployment.project_id,job.user_id,key,file.path,file.bytes.byteLength,JSON.stringify({contentType:file.contentType}),job.id,job.attempts,now);
+    const fileChunks: ValidFile[][] = [];
+    for (let i = 0; i < files.length; i += 200) fileChunks.push(files.slice(i, i + 200));
+    const statements = fileChunks.map(chunk => {
+      const metadata = chunk.map(file => ({
+        id:id("file"),
+        deploymentId:deployment.id,
+        projectId:deployment.project_id,
+        userId:job.user_id,
+        objectKey:\`sites/\${job.user_id}/\${deployment.project_id}/\${deployment.id}/attempt-\${job.attempts}/\${file.path}\`,
+        filePath:file.path,
+        size:file.bytes.byteLength,
+        dataJson:JSON.stringify({contentType:file.contentType})
+      }));
+      return env.DB.prepare(\`INSERT INTO deployment_files (id,deployment_id,project_id,user_id,object_key,file_path,size,data_json)
+        SELECT json_extract(value,'$.id'),json_extract(value,'$.deploymentId'),json_extract(value,'$.projectId'),
+          json_extract(value,'$.userId'),json_extract(value,'$.objectKey'),json_extract(value,'$.filePath'),
+          json_extract(value,'$.size'),json_extract(value,'$.dataJson')
+        FROM json_each(?) WHERE \${leaseGuard}\`)
+        .bind(JSON.stringify(metadata),job.id,job.attempts,now);
     });
-    statements.push(env.DB.prepare(`UPDATE deployments SET status='published',data_json=? WHERE id=? AND status IN ('queued','processing') AND ${leaseGuard}`)
+    statements.push(env.DB.prepare(\`UPDATE deployments SET status='published',data_json=? WHERE id=? AND status IN ('queued','processing') AND \${leaseGuard}\`)
       .bind(JSON.stringify(nextData),deployment.id,job.id,job.attempts,now));
-    statements.push(env.DB.prepare(`UPDATE projects SET production_deployment_id=?,updated_at=? WHERE id=? AND ${leaseGuard}`)
+    statements.push(env.DB.prepare(\`UPDATE projects SET production_deployment_id=?,updated_at=? WHERE id=? AND \${leaseGuard}\`)
       .bind(deployment.id,now,deployment.project_id,job.id,job.attempts,now));
     statements.push(env.DB.prepare("UPDATE deployment_jobs SET status='completed',lease_expires_at=NULL,updated_at=? WHERE id=? AND status='processing' AND attempts=? AND lease_expires_at > ?")
       .bind(now,job.id,job.attempts,now));
     const results = await env.DB.batch(statements);
-    if (results.some(result => (result.meta?.changes ?? 0) !== 1)) {
+    for (let i = 0; i < fileChunks.length; i++) {
+      if ((results[i]?.meta?.changes ?? 0) !== fileChunks[i].length) {
+        throw new Error("Could not save all deployment file records.");
+      }
+    }
+    if (results.slice(fileChunks.length).some(result => (result.meta?.changes ?? 0) !== 1)) {
       throw new Error("Deployment lease was lost before publication could be committed.");
     }
     // Archive cleanup is best-effort after the publish transaction has committed.
