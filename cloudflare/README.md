@@ -22,7 +22,8 @@ Required Worker bindings:
 
 ## Migrated API routes
 
-- Auth: register, login, current session, logout, email verification and resend, forgot/reset password, first-admin claim.
+- Auth: register, login, current session, logout, email verification and resend, forgot/reset password, first-admin claim. The insecure legacy `/api/auth/admin-passcode` route is intentionally not migrated; administrator setup uses verified email plus a one-time passcode digest stored as a Worker secret.
+- Health: public `GET /api/health` checks D1 availability and reports aggregate queue counts without exposing filesystem paths or account data.
 - Projects and deployments: project CRUD, ZIP upload/deploy, deployment listing/details, cancel queued job, rollback.
 - Domains: add/list, DNS verification, Cloudflare custom-hostname provisioning, set primary, remove.
 - Workspace: team list/invite/remove, profile update, password change, notifications.
