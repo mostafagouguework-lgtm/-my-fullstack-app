@@ -118,7 +118,7 @@ export async function extractArchive(bytes: ArrayBuffer, maxFiles: number, maxEx
   const data = new Uint8Array(bytes);
   if (data.length < 4 || data[0] !== 0x50 || data[1] !== 0x4b) throw new Error("Invalid ZIP archive.");
   inspectRawZipNames(data);
-  const zip = await JSZip.loadAsync(data, { checkCRC32: true });
+  const zip = await JSZip.loadAsync(data, { checkCRC32: false });
   const entries: Array<{ raw: string; file: JSZip.JSZipObject }> = [];
   for (const [raw, file] of Object.entries(zip.files)) {
     if (file.dir) continue;
