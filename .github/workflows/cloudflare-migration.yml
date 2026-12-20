@@ -88,8 +88,8 @@ jobs:
           sqlite3 /tmp/gog-deploy-test.sqlite "SELECT slug FROM plans ORDER BY slug;"
           test "$(sqlite3 /tmp/gog-deploy-test.sqlite "SELECT COUNT(*) FROM plans;")" -eq 3
           test "$(sqlite3 /tmp/gog-deploy-test.sqlite "SELECT COUNT(*) FROM platform_config WHERE id=1;")" -eq 1
-          test "$(sqlite3 /tmp/gog-deploy-test.sqlite "SELECT json_extract(data_json,'$.maxUploadBytes') FROM plans WHERE slug='pro';")" -eq 26214400
-          test "$(sqlite3 /tmp/gog-deploy-test.sqlite "SELECT json_extract(data_json,'$.maxUploadBytes') FROM plans WHERE slug='business';")" -eq 26214400
+          test "$(sqlite3 /tmp/gog-deploy-test.sqlite "SELECT json_extract(data_json,'$.maxUploadBytes') FROM plans WHERE slug='pro';")" -eq 52428800
+          test "$(sqlite3 /tmp/gog-deploy-test.sqlite "SELECT json_extract(data_json,'$.maxUploadBytes') FROM plans WHERE slug='business';")" -eq 104857600
       - name: Test ZIP deployment validation
         run: |
           node --import tsx --input-type=module <<'NODE'
