@@ -260,10 +260,13 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
   }
   const used = await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id = ?").bind(user.id).first<{bytes:number}>();
   const expandedLimit = Math.min(Number(plan.storageLimitBytes || 100*1024*1024),100*1024*1024);
-  if ((used?.bytes || 0) >= expandedLimit) return response({error:"Your storage quota is full."},403);
+  if ((used?.bytes || 0) >= expandedLimit) {
+    if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
+    return response({error:"Your storage quota is full."},403);
+  }
   // ZIP decompression runs in the scheduled consumer, not in the upload request.
   // This keeps request CPU bounded; the consumer performs full path, symlink,
-  // file-count, CRC, compression-ratio and expanded-size validation.
+  // file-count, compression-ratio and expanded-size validation.
   const archiveBytes = await archive.arrayBuffer();
   const signature = new Uint8Array(archiveBytes,0,Math.min(4,archiveBytes.byteLength));
   if (signature.length < 4 || signature[0] !== 0x50 || signature[1] !== 0x4b) {
@@ -282,7 +285,11 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     fileCount:0,storageSize:0,errorMessage:null,logs:[{timestamp:now,level:"info",stage:"queued",message:"Deployment accepted and queued for processing."}],
     createdAt:now,startedAt:null,publishedAt:null,finishedAt:null
   };
-  await env.SITES.put(archiveKey,archiveBytes,{httpMetadata:{contentType:"application/zip"}});
+  try { await env.SITES.put(archiveKey,archiveBytes,{httpMetadata:{contentType:"application/zip"}}); }
+  catch (error) {
+    if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
+    throw error;
+  }
   const jobId=id("job");
   try {
     await env.DB.batch([
@@ -293,7 +300,8 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
       env.DB.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").bind(now,project.id)
     ]);
   } catch (error) {
-    await env.SITES.delete(archiveKey);
+    try { await env.SITES.delete(archiveKey); } catch { /* orphan archive can be cleaned up later */ }
+    if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
     throw error;
   }
   const deployment = {id:deploymentId,projectId:project.id,userId:user.id,version,status:"queued",publicUrl:null,versionUrl:null,sourceFileName:archive.name,sourceArchiveBytes:archive.size,fileCount:0,storageSize:0,errorMessage:null,logs:depData.logs,createdAt:now,startedAt:null,publishedAt:null,finishedAt:null,rolledBackFromId:null};
