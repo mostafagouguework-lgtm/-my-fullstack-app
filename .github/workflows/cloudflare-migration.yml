@@ -62,6 +62,10 @@ jobs:
             throw new Error('Unsafe guessed custom-domain edge target fallback remains.');
           }
           if (!worker.includes("d.ssl_status='active'")) throw new Error('Custom domains must only route after active TLS.');
+          if (projects.includes('hasEnvAdminPasscode:false')) throw new Error('Public config must reflect the configured first-admin secret.');
+          if (projects.includes('smtpConfigured:settings.smtpConfigured===true')) throw new Error('Public config must reflect Worker email environment bindings.');
+          if (!projects.includes('hasEnvAdminPasscode:typeof env.ADMIN_PASSCODE_SHA256')) throw new Error('Missing first-admin secret readiness check.');
+          if (!projects.includes('smtpConfigured:Boolean(env.RESEND_API_KEY&&env.EMAIL_FROM)')) throw new Error('Missing real email service readiness check.');
           console.log('Migrated API routing and custom-domain safety guards passed.');
           NODE
       - name: Apply all D1 migrations to SQLite
