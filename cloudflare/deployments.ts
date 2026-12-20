@@ -103,7 +103,7 @@ function inspectRawZipNames(data: Uint8Array): void {
   if (!inspected) throw new Error("No valid ZIP entry headers found.");
 }
 
-async function extractArchive(bytes: ArrayBuffer, maxFiles: number, maxExpanded: number): Promise<ValidFile[]> {
+export async function extractArchive(bytes: ArrayBuffer, maxFiles: number, maxExpanded: number): Promise<ValidFile[]> {
   const data = new Uint8Array(bytes);
   if (data.length < 4 || data[0] !== 0x50 || data[1] !== 0x4b) throw new Error("Invalid ZIP archive.");
   inspectRawZipNames(data);
@@ -130,12 +130,28 @@ async function extractArchive(bytes: ArrayBuffer, maxFiles: number, maxExpanded:
   }
   const output: ValidFile[] = [];
   const seen = new Set<string>();
+  const normalizedPaths = entries.map(entry => {
+    const normalized = cleanZipPath(entry.raw)!;
+    return prefix ? normalized.slice(prefix.length) : normalized;
+  });
+  const foldedPaths = normalizedPaths.map(path => path.toLocaleLowerCase("en-US"));
+  for (let i = 0; i < foldedPaths.length; i++) {
+    for (let j = i + 1; j < foldedPaths.length; j++) {
+      if (foldedPaths[i] === foldedPaths[j]) throw new Error(`Duplicate or case-colliding ZIP paths: ${normalizedPaths[i]} and ${normalizedPaths[j]}.`);
+      if (foldedPaths[i].startsWith(foldedPaths[j] + "/") || foldedPaths[j].startsWith(foldedPaths[i] + "/")) {
+        throw new Error(`ZIP file/directory path collision: ${normalizedPaths[i]} and ${normalizedPaths[j]}.`);
+      }
+    }
+  }
   let total = 0;
   for (const entry of entries) {
     const normalized = cleanZipPath(entry.raw)!;
     const filePath = prefix ? normalized.slice(prefix.length) : normalized;
-    if (!filePath || seen.has(filePath)) continue;
-    seen.add(filePath);
+    if (!filePath) continue;
+    const foldedPath = filePath.toLocaleLowerCase("en-US");
+    if (seen.has(foldedPath)) throw new Error(`Duplicate ZIP path: ${filePath}.`);
+    seen.add(foldedPath);
+    if (filePath.toLowerCase() === "index.html") filePath = "index.html";
     const privateData = (entry.file as unknown as { _data?: { uncompressedSize?: number; compressedSize?: number } })._data;
     if ((privateData?.uncompressedSize || 0) > maxExpanded) throw new Error(`File exceeds expanded-size limit: ${filePath}`);
     if ((privateData?.uncompressedSize || 0) > 1024*1024 &&
