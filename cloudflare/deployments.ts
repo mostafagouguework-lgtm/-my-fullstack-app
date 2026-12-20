@@ -323,7 +323,7 @@ async function processOneJob(env: Env): Promise<void> {
     if ((userUsage?.bytes||0)+total > maxExpanded) throw new Error("Deployment exceeds the remaining account storage quota.");
     await extendDeploymentLease(env.DB,job.id,job.attempts,240);
     for (const file of files) {
-      const stillOwned = await extendDeploymentLease(env.DB,job.id,240);
+      const stillOwned = await extendDeploymentLease(env.DB,job.id,job.attempts,240);
       if (!stillOwned) throw new Error("Deployment processing lease was lost.");
       const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/attempt-${job.attempts}/${file.path}`;
       await env.SITES.put(key,file.bytes,{httpMetadata:{contentType:file.contentType,cacheControl:file.contentType.startsWith("text/html")?"no-cache":"public, max-age=3600"}});
@@ -335,7 +335,7 @@ async function processOneJob(env: Env): Promise<void> {
     const versionUrl = `${origin}/sites/${project.slug}/v/${deployment.version}/`;
     const oldData = JSON.parse(deployment.data_json) as DeploymentData;
     const nextData = {...oldData,publicUrl,versionUrl,fileCount:files.length,storageSize:total,startedAt:oldData.startedAt||now,publishedAt:now,finishedAt:now,errorMessage:null,logs:[...(oldData.logs||[]),{timestamp:now,level:"success",stage:"published",message:`Published ${files.length} validated files to R2.`}]};
-    const leaseStillOwned = await extendDeploymentLease(env.DB,job.id,240);
+    const leaseStillOwned = await extendDeploymentLease(env.DB,job.id,job.attempts,240);
     if (!leaseStillOwned) throw new Error("Deployment processing lease was lost before database publication.");
     const leaseGuard = "EXISTS (SELECT 1 FROM deployment_jobs WHERE id=? AND status='processing' AND attempts=? AND lease_expires_at > ?)";
     const statements = files.map(file => {
@@ -359,7 +359,8 @@ async function processOneJob(env: Env): Promise<void> {
     try { await env.SITES.delete(job.archive_object_key); } catch { /* orphan archive can be cleaned up later */ }
   } catch (error) {
     if (createdKeys.length) await env.SITES.delete(createdKeys);
-    await failDeploymentJob(env.DB,job.id,error instanceof Error ? error.message : "Unknown deployment processing error.",job.attempts);
+    const failureResult = await failDeploymentJob(env.DB,job.id,error instanceof Error ? error.message : "Unknown deployment processing error.",job.attempts);
+    if (failureResult === "not_owned") return;
     const message = error instanceof Error ? error.message : "Deployment failed.";
     const now = new Date().toISOString();
     const row = await env.DB.prepare("SELECT data_json FROM deployments WHERE id=?").bind(job.deployment_id).first<{data_json:string}>();
@@ -369,8 +370,8 @@ async function processOneJob(env: Env): Promise<void> {
         data.errorMessage=message.slice(0,1000);
         data.finishedAt=now;
         data.logs=[...(data.logs||[]),{timestamp:now,level:"error",stage:"failed",message:message.slice(0,500)}];
-        await env.DB.prepare("UPDATE deployments SET status=CASE WHEN (SELECT status FROM deployment_jobs WHERE id=?)='failed' THEN 'failed' ELSE 'queued' END,data_json=? WHERE id=?")
-          .bind(job.id,JSON.stringify(data),job.deployment_id).run();
+        await env.DB.prepare("UPDATE deployments SET status=CASE WHEN (SELECT status FROM deployment_jobs WHERE id=? AND attempts=?)='failed' THEN 'failed' ELSE 'queued' END,data_json=? WHERE id=? AND status IN ('queued','processing') AND EXISTS (SELECT 1 FROM deployment_jobs WHERE id=? AND attempts=? AND status IN ('queued','failed'))")
+          .bind(job.id,job.attempts,JSON.stringify(data),job.deployment_id,job.id,job.attempts).run();
       } catch {}
     }
   }
