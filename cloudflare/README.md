@@ -7,7 +7,7 @@ This branch contains a Cloudflare Worker implementation for the dashboard and st
 - `cloudflare/worker.ts` serves the Vite dashboard through Workers Static Assets and dispatches API requests.
 - `cloudflare/auth.ts` implements D1-backed registration, login, sessions, legacy password verification, email verification, password recovery and first-admin claiming.
 - `cloudflare/projects.ts` implements migrated project, deployment metadata, domain, team, profile/settings, notification and admin endpoints.
-- `cloudflare/deployments.ts` accepts ZIP uploads, stores archives in R2, writes D1 deployment jobs and processes one job per scheduled invocation.
+- `cloudflare/deployments.ts` serves the authenticated starter ZIP, accepts ZIP uploads, stores archives in R2, writes D1 deployment jobs and processes one job per scheduled invocation.
 - `cloudflare/deployment-queue.ts` provides D1 lease, retry, cancellation and completion primitives.
 - Published files and archives live in R2; D1 stores users, sessions, projects, deployments, file metadata, domains and queue state.
 - Custom domains are served only when the matching D1 domain row has both `verification_status='verified'` and `ssl_status='active'`.
@@ -70,7 +70,8 @@ Never put the raw passcode in Git, D1, migrations, chat, or `wrangler.toml`.
 
 - Upload requests require an authenticated session and verify project ownership.
 - ZIP archives are written to unique R2 keys before the D1 deployment/job records are inserted.
-- The consumer validates paths and rejects traversal, symlinks and disallowed files; it enforces file-count, expanded-size and compression-ratio limits and requires a root `index.html`.
+- The consumer validates ZIP central-directory records before extraction, rejects traversal, symlinks, restricted secrets/executables, duplicate or case-colliding paths and file/directory collisions; it enforces file-count, expanded-size and compression-ratio limits and requires a root `index.html`.
+- ZIP64 and multi-disk archives are intentionally rejected; the platform upload and file-count limits do not require those formats.
 - Validated site files are stored under immutable versioned R2 keys.
 - D1 file metadata, deployment publication, production pointer and queue completion are committed together only after all files have been written.
 - Failed jobs use persisted retries/backoff. The archive is retained for retry; successful archives are removed.
@@ -115,6 +116,7 @@ Set `APP_URL` as a Worker variable or secret to the deployed dashboard origin.
 
 The GitHub Actions migration workflow checks:
 - Vite dashboard build and TypeScript.
+- ZIP archive path, payload, restricted-file and collision regression tests.
 - Legacy scrypt verification and PBKDF2 password verification.
 - API dispatch prefixes, auth route presence and custom-domain safety guards.
 - All D1 migrations against SQLite.
