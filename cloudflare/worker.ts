@@ -119,13 +119,29 @@ async function servePublishedSite(request: Request, env: Env, slug: string, rawP
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/health" && request.method === "GET") {
+      try {
+        await env.DB.prepare("SELECT 1 AS ok").first<{ok:number}>();
+        const queue = await env.DB.prepare(
+          "SELECT SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END) AS queued, SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS processing FROM deployment_jobs"
+        ).first<{queued:number|null;processing:number|null}>();
+        return new Response(JSON.stringify({
+          status:"ok", database:"ok",
+          queue:{queued:queue?.queued||0,processing:queue?.processing||0},
+          timestamp:new Date().toISOString()
+        }),{status:200,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
+      } catch {
+        return new Response(JSON.stringify({status:"degraded",database:"unavailable",timestamp:new Date().toISOString()}),
+          {status:503,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
+      }
+    }
     const authResponse = await handleAuthRequest(request, env);
     if (authResponse) return authResponse;
     const deploymentResponse = await handleDeploymentRequest(request, env);
     if (deploymentResponse) return deploymentResponse;
     const projectResponse = await handleProjectApi(request, env);
     if (projectResponse) return projectResponse;
-    const url = new URL(request.url);
     const host = (url.hostname || "").toLowerCase();
     const customDomain = await env.DB.prepare(
       "SELECT p.slug FROM domains d JOIN projects p ON p.id=d.project_id WHERE lower(d.domain)=? AND d.verification_status='verified' AND d.ssl_status='active' LIMIT 1"
