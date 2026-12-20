@@ -147,8 +147,6 @@ export function SettingsView({
   const [bio, setBio] = useState(user?.bio || '');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [verifyPreview, setVerifyPreview] = useState<string | null>(null);
-  const [verifyTokenInput, setVerifyTokenInput] = useState('');
   const [adminPasscode, setAdminPasscode] = useState('');
 
   const handleClaimAdmin = async (e: React.FormEvent) => {
@@ -193,32 +191,16 @@ export function SettingsView({
 
   const handleRequestVerify = async () => {
     try {
-      const res = await apiFetch<{ message: string; verificationTokenPreview?: string }>(
+      const res = await apiFetch<{ message: string; emailSent: boolean }>(
         '/api/auth/request-verification',
         { method: 'POST' }
       );
-      if (res.verificationTokenPreview) {
-        setVerifyPreview(res.verificationTokenPreview);
-        setVerifyTokenInput(res.verificationTokenPreview);
-      }
-      onNotify('info', res.message);
+      onNotify(
+        res.emailSent ? 'success' : 'error',
+        res.emailSent ? res.message : 'Verification email could not be sent. Check the email service configuration.'
+      );
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Could not request verification.');
-    }
-  };
-
-  const handleConfirmVerify = async () => {
-    try {
-      await apiFetch('/api/auth/verify-email', {
-        method: 'POST',
-        body: JSON.stringify({ token: verifyTokenInput }),
-      });
-      setVerifyPreview(null);
-      setVerifyTokenInput('');
-      await refreshAuth();
-      onNotify('success', 'Email verified successfully.');
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Invalid verification token.');
     }
   };
 
@@ -310,28 +292,7 @@ export function SettingsView({
           )}
         </div>
 
-        {verifyPreview && (
-          <div className="p-4 rounded-2xl bg-[#E8E8E8] space-y-3">
-            <div className="text-[12.5px] text-[#5D5B66]">
-              SMTP is not configured on this server. Confirm with the preview token:
-            </div>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={verifyTokenInput}
-                onChange={(e) => setVerifyTokenInput(e.target.value)}
-                className="flex-1 px-3 py-2 rounded-xl bg-[#FCFCFC] font-mono-data text-[12.5px] outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => void handleConfirmVerify()}
-                className="px-4 py-2 rounded-full bg-[#100C20] text-[#FCFCFC] text-[12.5px] font-medium cursor-pointer"
-              >
-                Confirm
-              </button>
-            </div>
-          </div>
-        )}
+
       </div>
 
       {/* Profile Form */}
