@@ -260,12 +260,39 @@ function originAllowed(request: Request): boolean {
   catch { return false; }
 }
 
+
+async function enforceAuthRateLimit(request: Request, db: D1Database): Promise<Response | null> {
+  const url = new URL(request.url);
+  const route = url.pathname.split("/").slice(0, 4).join("/");
+  const forwarded = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "unknown";
+  const ip = forwarded.split(",")[0].trim().slice(0, 80);
+  const bucketKey = await sha256Hex(`${route}:${ip}`);
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const resetIso = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
+  const row = await db.prepare(
+    `INSERT INTO auth_rate_limits (bucket_key, count, reset_at)
+     VALUES (?, 1, ?)
+     ON CONFLICT(bucket_key) DO UPDATE SET
+       count = CASE WHEN auth_rate_limits.reset_at <= ? THEN 1 ELSE auth_rate_limits.count + 1 END,
+       reset_at = CASE WHEN auth_rate_limits.reset_at <= ? THEN excluded.reset_at ELSE auth_rate_limits.reset_at END
+     RETURNING count, reset_at`
+  ).bind(bucketKey, resetIso, nowIso, nowIso).first<{ count: number; reset_at: string }>();
+  if (!row || row.count <= 20) return null;
+  const retryAfter = Math.max(1, Math.ceil((new Date(row.reset_at).getTime() - now.getTime()) / 1000));
+  return json({ error: `Too many authentication attempts. Please wait ${retryAfter} seconds and try again.` }, 429, new Headers({ "Retry-After": String(retryAfter) }));
+}
+
 export async function handleAuthRequest(request: Request, db: D1Database): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname;
   if (!path.startsWith("/api/auth/")) return null;
   if (request.method !== "GET" && request.method !== "HEAD" && !originAllowed(request)) {
     return json({ error: "Request origin verification failed. Please refresh and try again." }, 403);
+  }
+  if (request.method === "POST" && !["/api/auth/logout", "/api/auth/request-verification"].includes(path)) {
+    const limited = await enforceAuthRateLimit(request, db);
+    if (limited) return limited;
   }
 
   if (path === "/api/auth/register" && request.method === "POST") {
