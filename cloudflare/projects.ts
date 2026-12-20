@@ -60,7 +60,24 @@ function projectView(row:ProjectRow,deployments:DeploymentRow[],requestOrigin:st
 export async function handleProjectApi(request:Request,env:Env):Promise<Response|null>{
   const url=new URL(request.url);
   const path=url.pathname;
-  if(!path.startsWith("/api/projects")&&!path.startsWith("/api/deployments")) return null;
+  const publicRoute=(path==="/api/plans"||path==="/api/config/public")&&request.method==="GET";
+  if(!path.startsWith("/api/projects")&&!path.startsWith("/api/deployments")&&path!=="/api/dashboard/overview"&&!publicRoute) return null;
+  if(publicRoute){
+    if(path==="/api/plans"){
+      const rows=await env.DB.prepare("SELECT data_json FROM plans ORDER BY rowid ASC").all<{data_json:string}>();
+      const config=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
+      const settings=parse<Record<string,unknown>>(config?.data_json||"{}",{});
+      return json({plans:(rows.results||[]).map(r=>parse<Record<string,unknown>>(r.data_json,{})),paymentsEnabled:settings.paymentsEnabled===true});
+    }
+    const row=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
+    const settings=parse<Record<string,unknown>>(row?.data_json||"{}",{});
+    const admin=await env.DB.prepare("SELECT COUNT(*) AS count FROM users WHERE role='admin'").first<{count:number}>();
+    return json({paymentsEnabled:settings.paymentsEnabled===true,smtpConfigured:settings.smtpConfigured===true,
+      baseDomain:settings.baseDomain||"",publicSitesBaseUrl:settings.publicSitesBaseUrl||"",
+      registrationOpen:settings.registrationOpen===true,maintenanceMode:settings.maintenanceMode===true,
+      maxUploadBytesDefault:settings.maxUploadBytesDefault||26214400,adminConfigured:(admin?.count||0)>0,
+      hasEnvAdminPasscode:false,hasAdminUser:(admin?.count||0)>0});
+  }
   const user=await currentUser(request,env.DB);
   if(!user)return json({error:"Authentication required. Please sign in."},401);
   if(request.method!=="GET"&&request.method!=="HEAD"){
