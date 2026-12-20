@@ -24,7 +24,7 @@ The Worker expects these bindings:
 
 ## Important limitations
 
-This is deliberately only the public static-site delivery layer. It does **not** yet replace the Express API, authentication/session middleware, ZIP validation/upload pipeline, deployment queue, rollback, domain verification, or admin routes. The existing Express application still depends on Node filesystem APIs, Node crypto/scrypt, Multer memory uploads, JSZip and a synchronous in-memory JSON database and must not be deployed as a Cloudflare Worker. The D1 queue primitives are not yet connected to a ZIP extraction/publishing consumer or to the dashboard API.
+This is a partial Cloudflare runtime migration. It does **not** yet replace the complete Express API, all dashboard endpoints, rollback, domain verification, or admin routes. The existing Express application still depends on Node filesystem APIs, Node crypto/scrypt, Multer memory uploads, JSZip and a synchronous in-memory JSON database and must not be deployed as a Cloudflare Worker. The queue consumer currently processes one deployment per scheduled invocation. Large archives may exceed Worker CPU/runtime limits and need a production load test.
 
 The D1 schema stores the existing project and deployment records in `data_json`; this Worker reads the project's `spaFallback` setting from that JSON and uses the indexed columns for routing. Apply migrations `0001` through `0004` in order. The deployment pipeline must write each validated file to the exact `object_key` recorded in `deployment_files` before setting the deployment status to `published`.
 
@@ -43,3 +43,14 @@ The helper functions are primitives, not a complete queue consumer. No productio
 - The current Worker auth slice does not yet implement first-admin claim, environment admin passcode, forgot/reset password, email verification confirmation, or the complete profile/admin API. One-time token storage exists, but delivery and confirmation workflows still need implementation.
 - The auth handler has a per-IP D1 counter for authentication POST routes. Review the threshold and add edge-level protection before production, especially for distributed abuse.
 - No TypeScript build, D1 migration execution, browser session test, or end-to-end test has been run from this repository integration. Treat this as migration code in progress, not production-ready authentication.
+
+
+## ZIP upload and queue slice
+
+- Upload routes require a valid D1 session and verify project ownership (administrators may deploy to other projects).
+- ZIP files are stored under unique `archives/<user>/<deployment>.zip` keys in R2. D1 receives the deployment and queue row after the archive write; the temporary archive is deleted after success.
+- The extractor checks archive paths, rejects traversal, symlinks and selected server-side/secret files, limits file count and expanded size, checks suspicious compression ratios, and requires a root `index.html`.
+- Extracted files are written under immutable versioned keys in R2. D1 file rows, deployment publication status, production pointer and queue completion are committed in one D1 batch.
+- The scheduled handler processes one queued job per invocation. Retry/backoff is persisted in D1. The archive is retained when a job fails so a retry can process it again.
+- Current limitations: no Cloudflare Queues binding yet; the Cron trigger polls D1 once per minute. Project listing/detail/update/delete, deployment history/status APIs, rollback, cancellation, plan usage parity, custom domains, and the rest of the Express API are not migrated. The browser dashboard therefore is not fully functional against this Worker yet.
+- The archive validator uses JSZip and buffers the archive and extracted entries in memory. Validate CPU/memory behavior with realistic files before production; this is not a claim of unlimited ZIP support.
