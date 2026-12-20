@@ -44,6 +44,26 @@ jobs:
           if (await verifyPassword('wrong-password', modernHash) !== 'invalid') throw new Error('Incorrect PBKDF2 password was accepted.');
           console.log('Legacy scrypt verification and PBKDF2 verification passed.');
           NODE
+      - name: Check migrated API routing and custom-domain safety guards
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const projects = readFileSync('cloudflare/projects.ts', 'utf8');
+          const auth = readFileSync('cloudflare/auth.ts', 'utf8');
+          const worker = readFileSync('cloudflare/worker.ts', 'utf8');
+          const requiredPrefixes = ['/api/projects', '/api/deployments', '/api/dashboard/overview', '/api/admin', '/api/team', '/api/settings', '/api/notifications', '/api/domains'];
+          for (const prefix of requiredPrefixes) {
+            if (!projects.includes('"'+prefix+'"')) throw new Error('Missing API dispatch prefix: '+prefix);
+          }
+          for (const route of ['/api/auth/verify-email', '/api/auth/request-verification', '/api/auth/forgot-password', '/api/auth/reset-password', '/api/auth/claim-admin']) {
+            if (!auth.includes('"'+route+'"')) throw new Error('Missing auth route: '+route);
+          }
+          if (projects.includes('YOUR_HOSTING_EDGE_CNAME') || projects.includes('edge."+String(settings.baseDomain)')) {
+            throw new Error('Unsafe guessed custom-domain edge target fallback remains.');
+          }
+          if (!worker.includes("d.ssl_status='active'")) throw new Error('Custom domains must only route after active TLS.');
+          console.log('Migrated API routing and custom-domain safety guards passed.');
+          NODE
       - name: Apply all D1 migrations to SQLite
         run: |
           for migration in migrations/*.sql; do
