@@ -133,6 +133,7 @@ export interface DomainRecord {
   sslStatus: 'pending' | 'awaiting_edge_config' | 'active' | 'failed';
   lastCheckedAt: string | null;
   verificationError: string | null;
+  cloudflareVerificationErrors?: string[];
   dnsRecords: {
     type: 'TXT' | 'CNAME' | 'A' | 'HTTP';
     name: string;
