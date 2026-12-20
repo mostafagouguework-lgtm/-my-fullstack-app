@@ -177,6 +177,14 @@ jobs:
           if (!sql.includes(scrypt) || !sql.includes(pbkdf2)) throw new Error('Password hashes were not preserved.');
           if (sql.includes('must-not-export')) throw new Error('Legacy session tokens must not be exported.');
           if ((fs.statSync(output).mode & 0o077) !== 0) throw new Error('Migration SQL file permissions are too broad.');
+          const apply = spawnSync('sqlite3', ['/tmp/gog-deploy-test.sqlite'], {input:sql,encoding:'utf8'});
+          if (apply.status !== 0) throw new Error('Generated migration SQL failed against the migrated D1 schema: ' + apply.stderr);
+          const count = spawnSync('sqlite3', ['/tmp/gog-deploy-test.sqlite', "SELECT COUNT(*) FROM users WHERE id IN ('usr_legacy','usr_modern');"], {encoding:'utf8'});
+          if (count.status !== 0 || count.stdout.trim() !== '2') throw new Error('Legacy users were not imported into the D1 schema.');
+          const rerun = spawnSync('sqlite3', ['/tmp/gog-deploy-test.sqlite'], {input:sql,encoding:'utf8'});
+          if (rerun.status !== 0) throw new Error('Idempotent migration SQL rerun failed: ' + rerun.stderr);
+          const rerunCount = spawnSync('sqlite3', ['/tmp/gog-deploy-test.sqlite', "SELECT COUNT(*) FROM users WHERE id IN ('usr_legacy','usr_modern');"], {encoding:'utf8'});
+          if (rerunCount.stdout.trim() !== '2') throw new Error('Migration SQL duplicated existing users.');
           const overwrite = spawnSync(process.execPath,[script,input,output],{encoding:'utf8'});
           if (overwrite.status === 0) throw new Error('Existing SQL export was overwritten.');
           fixture.users[0].passwordHash = 'plaintext-password';
