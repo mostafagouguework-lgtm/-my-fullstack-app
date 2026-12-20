@@ -22,6 +22,7 @@ jobs:
         env:
           DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
           DB_ID: ${{ secrets.CF_STAGING_D1_DATABASE_ID }}
+          DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
           BUCKET: ${{ secrets.CF_STAGING_R2_BUCKET }}
           API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -42,6 +43,7 @@ jobs:
         run: |
           sed -e 's/name = "gog-deploy"/name = "gog-deploy-staging"/' \
               -e "s/REPLACE_WITH_YOUR_D1_DATABASE_ID/$DB_ID/" \
+              -e "s/database_name = \\"gog-deploy\\"/database_name = \\"$DB_NAME\\"/" \
               -e "s/bucket_name = \"gog-deploy-sites\"/bucket_name = \"$BUCKET\"/" \
               wrangler.toml > wrangler.staging.toml
           sed -i "1i account_id = \"$ACCOUNT_ID\"" wrangler.staging.toml
