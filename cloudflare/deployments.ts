@@ -294,7 +294,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
   }
   const plan = await getPlan(env.DB,user);
   const maxBytes = Math.min(100*1024*1024, Math.max(1, Number(plan.maxUploadBytes || 25*1024*1024)));
-  if (archiveSize > maxBytes) return response({error:\`Archive exceeds the upload limit of \${Math.round(maxBytes/1048576)} MB.\`},413);
+  if (archiveSize > maxBytes) return response({error:`Archive exceeds the upload limit of ${Math.round(maxBytes/1048576)} MB.`},413);
   const monthStart = new Date();
   monthStart.setUTCDate(1); monthStart.setUTCHours(0,0,0,0);
   const monthly = await env.DB.prepare("SELECT COUNT(*) AS count FROM deployments WHERE user_id = ? AND created_at >= ?").bind(user.id,monthStart.toISOString()).first<{count:number}>();
