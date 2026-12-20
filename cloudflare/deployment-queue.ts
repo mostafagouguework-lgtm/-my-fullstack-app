@@ -37,6 +37,11 @@ export async function claimNextDeploymentJob(
   const now = new Date().toISOString();
   const leaseUntil = isoAfter(leaseSeconds);
 
+  // Do not leave a crashed job stuck in processing forever after exhausting retries.
+  await db.prepare(
+    "UPDATE deployment_jobs SET status = 'failed', last_error = COALESCE(last_error, 'Worker lease expired after maximum attempts.'), lease_expires_at = NULL, updated_at = ? WHERE status = 'processing' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ? AND attempts >= ?"
+  ).bind(now, now, maxAttempts).run();
+
   const candidate = await db.prepare(
     `SELECT id FROM deployment_jobs
      WHERE attempts < ?
