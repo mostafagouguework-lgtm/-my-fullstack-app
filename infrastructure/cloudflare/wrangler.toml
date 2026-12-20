@@ -1,0 +1,13 @@
+name = "gog-deploy-edge"
+main = "worker.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+BASE_DOMAIN = "gogdeploy.com"
+
+[[r2_buckets]]
+binding = "SITES_BUCKET"
+bucket_name = "gog-deploy-sites"
+
+# Bind wildcard route after verifying DNS zone ownership in Cloudflare:
+# routes = [{ pattern = "*.gogdeploy.com/*", zone_name = "gogdeploy.com" }]

@@ -1,0 +1,6 @@
+{
+  "name": "GOG Deploy",
+  "description": "Build it. Upload it. Deploy it. Website hosting and deployment platform with ZIP extraction, versioned public hosting, rollback history, custom domain verification, and admin controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
