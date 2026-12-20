@@ -436,7 +436,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
               sslStatus="failed";
               edgeMessage=(cf.errors||[]).map(e=>e.message||"Cloudflare API error").join("; ")||"Cloudflare could not provision this custom hostname.";
             }
-          }catch{sslStatus="error";edgeMessage="Could not reach the Cloudflare custom-hostname API.";}
+          }catch{sslStatus="failed";edgeMessage="Could not reach the Cloudflare custom-hostname API."; }
         }
       }
       const message=!txtVerified?"TXT ownership record was not found or its token does not match.":!routingVerified?"CNAME does not point to the configured Cloudflare edge target.":edgeMessage;
