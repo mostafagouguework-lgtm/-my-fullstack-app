@@ -391,7 +391,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
           if(response.ok){const dns=await response.json() as {Answer?:Array<{data?:string;type?:number}>};routingVerified=(dns.Answer||[]).some(a=>a.type===5&&String(a.data||"").toLowerCase().replace(/\.$/,"")===("edge."+baseDomain).toLowerCase());}
         }catch{}
       }
-      const status=txtVerified?"verified":"pending";
+      const status=txtVerified&&routingVerified?"verified":"pending";
       const sslStatus=txtVerified?"awaiting_edge_config":"pending";
       const message=txtVerified?(routingVerified?"Ownership TXT and CNAME routing verified. HTTPS still requires Cloudflare custom-hostname activation.":"Ownership TXT verified. Configure BASE_DOMAIN and edge routing to continue."):"TXT ownership record was not found or its token does not match.";
       const updated={...domainData,verificationStatus:status,sslStatus,lastCheckedAt:new Date().toISOString(),verificationError:txtVerified?null:message};
