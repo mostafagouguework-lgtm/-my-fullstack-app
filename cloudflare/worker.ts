@@ -1,5 +1,6 @@
 import type { D1Database } from "./db";
 import { handleAuthRequest } from "./auth";
+import { handleDeploymentRequest, runDeploymentQueue } from "./deployments";
 
 interface R2ObjectBody {
   body: ReadableStream<Uint8Array>;
@@ -8,6 +9,8 @@ interface R2ObjectBody {
 }
 interface R2Bucket {
   get(key: string): Promise<R2ObjectBody | null>;
+  put(key: string, value: ArrayBuffer | ArrayBufferView | ReadableStream, options?: { httpMetadata?: { contentType?: string; cacheControl?: string } }): Promise<unknown>;
+  delete(key: string | string[]): Promise<void>;
 }
 interface AssetBinding { fetch(request: Request): Promise<Response>; }
 
@@ -109,6 +112,8 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const authResponse = await handleAuthRequest(request, env.DB);
     if (authResponse) return authResponse;
+    const deploymentResponse = await handleDeploymentRequest(request, env);
+    if (deploymentResponse) return deploymentResponse;
     const url = new URL(request.url);
     const versionMatch = url.pathname.match(/^\/sites\/([a-z0-9-]+)\/v\/(\d+)(?:\/(.*))?$/i);
     if (versionMatch) {
@@ -141,5 +146,9 @@ export default {
     }
 
     return env.ASSETS.fetch(request);
+  },
+
+  async scheduled(_event: unknown, env: Env): Promise<void> {
+    await runDeploymentQueue(env);
   },
 };
