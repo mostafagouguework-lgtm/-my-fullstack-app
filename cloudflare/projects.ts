@@ -67,7 +67,8 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
   const url=new URL(request.url);
   const path=url.pathname;
   const publicRoute=(path==="/api/plans"||path==="/api/config/public")&&request.method==="GET";
-  if(!path.startsWith("/api/projects")&&!path.startsWith("/api/deployments")&&path!=="/api/dashboard/overview"&&!publicRoute) return null;
+  const managedApiRoute=["/api/projects","/api/deployments","/api/dashboard/overview","/api/admin","/api/team","/api/settings","/api/notifications","/api/domains"].some(prefix=>path===prefix||path.startsWith(prefix+"/"));
+  if(!managedApiRoute&&!publicRoute) return null;
   if(publicRoute){
     if(path==="/api/plans"){
       const rows=await env.DB.prepare("SELECT data_json FROM plans ORDER BY rowid ASC").all<{data_json:string}>();
@@ -82,7 +83,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
       baseDomain:settings.baseDomain||"",publicSitesBaseUrl:settings.publicSitesBaseUrl||"",
       registrationOpen:settings.registrationOpen===true,maintenanceMode:settings.maintenanceMode===true,
       maxUploadBytesDefault:settings.maxUploadBytesDefault||26214400,adminConfigured:(admin?.count||0)>0,
-      hasEnvAdminPasscode:Boolean(env.ADMIN_PASSCODE_SHA256),hasAdminUser:(admin?.count||0)>0});
+      hasEnvAdminPasscode:typeof env.ADMIN_PASSCODE_SHA256==="string"&&/^[a-f0-9]{64}$/i.test(env.ADMIN_PASSCODE_SHA256),hasAdminUser:(admin?.count||0)>0});
   }
   const user=await currentUser(request,env.DB);
   if(!user)return json({error:"Authentication required. Please sign in."},401);
