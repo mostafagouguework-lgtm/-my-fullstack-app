@@ -1,0 +1,21 @@
+name = "gog-deploy"
+main = "cloudflare/worker.ts"
+compatibility_date = "2026-12-20"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gog-deploy"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "SITES"
+bucket_name = "gog-deploy-sites"
+
+[observability]
+enabled = true
