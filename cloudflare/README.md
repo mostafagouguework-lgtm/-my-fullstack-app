@@ -6,7 +6,7 @@ This folder contains the first runtime slice for Cloudflare:
 - `/sites/:slug/*` and `/sites/:slug/v/:version/*` resolve published deployments in D1 and stream their objects from R2.
 - `db.ts` contains typed D1 lookup helpers for projects, deployments and deployment files.
 - `auth.ts` implements D1-backed registration, login, session lookup/revocation, logout, PBKDF2-SHA256 password hashes, one-time tokens and per-IP D1 rate-limit buckets.
-- The Worker routes `/api/auth/register`, `/api/auth/login`, `/api/auth/me` and `/api/auth/logout` to those handlers.
+- The Worker routes registration, login, session lookup, logout, email verification/resend, password reset, and the single-use first-admin claim to the D1 auth handler. All implemented project, domain, team, settings, notification, and admin API prefixes are dispatched to the project API handler.
 - `deployment-queue.ts` contains durable D1 queue primitives: conditional lease claims, lease extension, completion, retry/backoff, cancellation of queued jobs, and terminal failure after retry exhaustion.
 - Migrations `0002` and `0003` add queue scan indexes and bounded failure diagnostics.
 - User-site responses retain the restrictive sandbox CSP and separate cache behavior for HTML and static assets.
@@ -52,7 +52,7 @@ The helper functions are primitives, not a complete queue consumer. No productio
 - The extractor checks archive paths, rejects traversal, symlinks and selected server-side/secret files, limits file count and expanded size, checks suspicious compression ratios, and requires a root `index.html`.
 - Extracted files are written under immutable versioned keys in R2. D1 file rows, deployment publication status, production pointer and queue completion are committed in one D1 batch.
 - The scheduled handler processes one queued job per invocation. Retry/backoff is persisted in D1. The archive is retained when a job fails so a retry can process it again.
-- Current limitations: no Cloudflare Queues binding yet; the Cron trigger polls D1 once per minute. Email verification/recovery and first-admin provisioning are implemented but require external secrets. Custom-hostname provisioning uses Cloudflare for SaaS API and requires an enabled hosting zone. Complete analytics/plan parity and the rest of the Express API remain incomplete; the browser dashboard therefore is not guaranteed to be fully functional against this Worker yet.
+- Current limitations: no Cloudflare Queues binding yet; the Cron trigger polls D1 once per minute. Email verification/recovery and first-admin provisioning are implemented but require external secrets. Custom-hostname provisioning uses Cloudflare for SaaS API and requires an enabled hosting zone. Complete analytics/plan parity and the rest of the Express API remain incomplete; the dashboard's migrated project, domain, team, settings, notification and admin routes are now connected, while remaining Express-only features are still not guaranteed to work against this Worker.
 - The archive validator uses JSZip and buffers the archive and extracted entries in memory. Validate CPU/memory behavior with realistic files before production; this is not a claim of unlimited ZIP support.
 
 
@@ -99,9 +99,9 @@ Required Worker secrets:
 
 Optional Worker variable:
 
-- `CF_CUSTOM_HOSTNAME_TARGET`: the exact CNAME target customers must use. If omitted, the platform uses `edge.<baseDomain>` from platform configuration.
+- `CF_CUSTOM_HOSTNAME_TARGET`: the exact CNAME target customers must use. This value is mandatory; if omitted, the API refuses to create the domain and returns a configuration error.
 
-Cloudflare for SaaS must already be enabled for the hosting zone and its fallback origin must be configured to this Worker/hosting edge. DNS alone does not create a custom hostname or issue a certificate. The API reports `pending`, `awaiting_edge_config`, or `error` until Cloudflare confirms the active edge and TLS state. Apex domains generally require provider-supported flattening/ALIAS rather than a conventional CNAME; follow the DNS instructions shown by the provider.
+Cloudflare for SaaS must already be enabled for the hosting zone and its fallback origin must be configured to this Worker/hosting edge. DNS alone does not create a custom hostname or issue a certificate. The API reports `pending`, `awaiting_edge_config`, or `failed` until Cloudflare confirms the active edge and TLS state. Apex domains generally require provider-supported flattening/ALIAS rather than a conventional CNAME; follow the DNS instructions shown by the provider.
 
 ## Live staging test
 
