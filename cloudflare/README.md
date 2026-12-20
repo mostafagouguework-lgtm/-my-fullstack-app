@@ -102,7 +102,7 @@ Set `APP_URL` as a Worker variable to the deployed dashboard origin. For Resend,
 
 ## Custom domains and real HTTPS
 
-After the owner TXT record and CNAME both resolve correctly, the Worker can create or refresh a Cloudflare for SaaS custom-hostname record through the Cloudflare API. A hostname is only routed to a project after Cloudflare reports both the custom hostname and its certificate as active. The Worker then maps that hostname to the published project in D1 and serves its files from R2.
+After the owner TXT record and CNAME both resolve correctly, the Worker can create or refresh a Cloudflare for SaaS custom-hostname record through the Cloudflare API. A hostname is only routed to a project after Cloudflare reports both the custom hostname and its certificate as active. The Worker then maps that hostname to the published project in D1 and serves its files from R2. Cloudflare-provided ownership TXT, certificate-validation TXT/CNAME, or HTTP challenge records are returned and displayed in the dashboard when Cloudflare requires them.
 
 Required Worker secrets:
 
