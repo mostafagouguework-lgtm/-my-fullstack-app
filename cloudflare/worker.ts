@@ -1,0 +1,120 @@
+interface D1Result<T> { results?: T[]; success?: boolean; }
+interface D1Statement {
+  bind(...values: unknown[]): D1Statement;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<D1Result<T>>;
+}
+interface D1Database { prepare(query: string): D1Statement; }
+interface R2ObjectBody {
+  body: ReadableStream<Uint8Array>;
+  httpMetadata?: { contentType?: string; cacheControl?: string };
+  size: number;
+}
+interface R2Bucket {
+  get(key: string): Promise<R2ObjectBody | null>;
+}
+interface AssetBinding { fetch(request: Request): Promise<Response>; }
+
+interface Env {
+  DB: D1Database;
+  SITES: R2Bucket;
+  ASSETS: AssetBinding;
+}
+
+interface PublishedFileRow {
+  object_key: string;
+  data_json: string;
+}
+
+const NOT_FOUND = new Response(
+  '<!doctype html><html lang="en"><meta charset="utf-8"><title>404 — Not Found</title><body><h1>404</h1><p>The requested site or asset was not found.</p></body></html>',
+  { status: 404, headers: { "content-type": "text/html; charset=utf-8" } }
+);
+
+function safeAssetPath(rawPath: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return null;
+  }
+  if (decoded.includes("\\") || decoded.includes("\0")) return null;
+  const segments = decoded.split("/").filter(Boolean);
+  if (segments.some((part) => part === "." || part === "..")) return null;
+  return segments.join("/") || "index.html";
+}
+
+function securityHeaders(headers: Headers, contentType: string, isHtml: boolean): Headers {
+  headers.set("Content-Type", contentType);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+  // User websites are isolated from the dashboard's origin capabilities.
+  headers.set("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-downloads allow-modals");
+  headers.set("Cache-Control", isHtml ? "no-cache, max-age=0, must-revalidate" : "public, max-age=3600");
+  return headers;
+}
+
+async function servePublishedSite(request: Request, env: Env, slug: string, rawPath: string): Promise<Response> {
+  const project = await env.DB.prepare(
+    "SELECT id, production_deployment_id, data_json FROM projects WHERE slug = ? COLLATE NOCASE LIMIT 1"
+  ).bind(slug).first<{ id: string; production_deployment_id: string | null; data_json: string }>();
+
+  if (!project?.production_deployment_id) return NOT_FOUND;
+
+  const deployment = await env.DB.prepare(
+    "SELECT id, status FROM deployments WHERE id = ? AND project_id = ? LIMIT 1"
+  ).bind(project.production_deployment_id, project.id).first<{ id: string; status: string }>();
+
+  if (!deployment || deployment.status !== "published") return NOT_FOUND;
+
+  let projectData: { spaFallback?: boolean } = {};
+  try { projectData = JSON.parse(project.data_json); } catch { return new Response("Project metadata is invalid.", { status: 500 }); }
+
+  let assetPath = safeAssetPath(rawPath);
+  if (assetPath === null) return new Response("Invalid asset path.", { status: 400 });
+
+  const findFile = async (path: string) => env.DB.prepare(
+    "SELECT object_key, data_json FROM deployment_files WHERE deployment_id = ? AND file_path = ? LIMIT 1"
+  ).bind(deployment.id, path).first<PublishedFileRow>();
+
+  let file = await findFile(assetPath);
+  if (!file && !assetPath.includes(".") && projectData.spaFallback) {
+    assetPath = "index.html";
+    file = await findFile(assetPath);
+  }
+  if (!file) return NOT_FOUND;
+
+  const object = await env.SITES.get(file.object_key);
+  if (!object) return new Response("Published asset is missing from object storage.", { status: 502 });
+
+  let fileData: { contentType?: string } = {};
+  try { fileData = JSON.parse(file.data_json); } catch { /* use binary fallback */ }
+  const contentType = object.httpMetadata?.contentType || fileData.contentType || "application/octet-stream";
+  const headers = securityHeaders(new Headers(), contentType, contentType.startsWith("text/html"));
+  headers.set("Content-Length", String(object.size));
+  if (request.method === "HEAD") return new Response(null, { status: 200, headers });
+  return new Response(object.body, { status: 200, headers });
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const match = url.pathname.match(/^\/sites\/([a-z0-9-]+)(?:\/(.*))?$/i);
+
+    if (match) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response("Method not allowed.", { status: 405, headers: { Allow: "GET, HEAD" } });
+      }
+      const slug = match[1].toLowerCase();
+      const path = match[2] || "";
+      if (!path && !url.pathname.endsWith("/")) {
+        url.pathname += "/";
+        return Response.redirect(url.toString(), 301);
+      }
+      return servePublishedSite(request, env, slug, path);
+    }
+
+    return env.ASSETS.fetch(request);
+  },
+};
