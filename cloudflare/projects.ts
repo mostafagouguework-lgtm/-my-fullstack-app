@@ -1,5 +1,5 @@
 import type { D1Database } from "./db";
-import { getSessionUser, type AuthUser } from "./auth";
+import { getSessionUser, type AuthUser, verifyPassword, hashPassword } from "./auth";
 import { cancelQueuedDeploymentJob } from "./deployment-queue";
 
 interface R2Bucket { delete(keys:string|string[]):Promise<void>; }
@@ -172,6 +172,72 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
       registrationOpen:settings.registrationOpen===true,maintenanceMode:settings.maintenanceMode===true,
       maxUploadBytesDefault:settings.maxUploadBytesDefault||26214400,adminConfigured:(admin?.count||0)>0,
       hasEnvAdminPasscode:false,hasAdminUser:(admin?.count||0)>0});
+  }
+
+  if(path==="/api/team"&&request.method==="GET"){
+    const rows=await env.DB.prepare("SELECT id,owner_id,email,status,data_json FROM team_members WHERE owner_id=? ORDER BY rowid DESC").bind(user.id).all<{id:string;owner_id:string;email:string;status:string;data_json:string}>();
+    const planRow=await env.DB.prepare("SELECT data_json FROM plans WHERE id=?").bind(user.plan_id).first<{data_json:string}>();
+    return json({members:(rows.results||[]).map(r=>({...parse<Record<string,unknown>>(r.data_json,{}),id:r.id,ownerId:r.owner_id,email:r.email,status:r.status})),plan:parse<Record<string,unknown>>(planRow?.data_json||"{}",{})});
+  }
+  if(path==="/api/team"&&request.method==="POST"){
+    let body:Record<string,unknown>;
+    try{body=await request.json() as Record<string,unknown>;}catch{return json({error:"Invalid JSON body."},400);}
+    const email=String(body.email||"").trim().toLowerCase();
+    const role=["viewer","developer","admin"].includes(String(body.role))?String(body.role):"developer";
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return json({error:"Please provide a valid collaborator email address."},400);
+    const planRow=await env.DB.prepare("SELECT data_json FROM plans WHERE id=?").bind(user.plan_id).first<{data_json:string}>();
+    const plan=parse<Record<string,unknown>>(planRow?.data_json||"{}",{}),limit=Math.max(1,Number(plan.teamMemberLimit||1));
+    const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM team_members WHERE owner_id=?").bind(user.id).first<{count:number}>();
+    if((count?.count||0)+1>=limit)return json({error:"Team seat limit reached for your current plan."},403);
+    const existing=await env.DB.prepare("SELECT id FROM team_members WHERE owner_id=? AND email=? COLLATE NOCASE").bind(user.id,email).first<{id:string}>();
+    if(existing)return json({error:"This collaborator has already been invited."},409);
+    const now=new Date().toISOString(),member={id:newId("tm"),ownerId:user.id,email,role,status:"invited",invitedAt:now};
+    await env.DB.prepare("INSERT INTO team_members (id,owner_id,email,status,data_json) VALUES (?,?,?,?,?)").bind(member.id,user.id,email,"invited",JSON.stringify(member)).run();
+    return json({member},201);
+  }
+  const teamMatch=path.match(/^\/api\/team\/([^/]+)$/);
+  if(teamMatch&&request.method==="DELETE"){
+    const result=await env.DB.prepare("DELETE FROM team_members WHERE id=? AND owner_id=?").bind(teamMatch[1],user.id).run();
+    if((result.meta?.changes||0)!==1)return json({error:"Team member not found."},404);
+    return json({ok:true});
+  }
+
+  if(path==="/api/settings/profile"&&request.method==="PATCH"){
+    let body:Record<string,unknown>;
+    try{body=await request.json() as Record<string,unknown>;}catch{return json({error:"Invalid JSON body."},400);}
+    const row=await env.DB.prepare("SELECT id,email,role,status,plan_id,data_json,created_at,updated_at FROM users WHERE id=?").bind(user.id)
+      .first<AuthUser>();
+    if(!row)return json({error:"User not found."},404);
+    const data=parse<Record<string,unknown>>(row.data_json,{});
+    if(body.displayName!==undefined){const name=String(body.displayName).trim();if(name.length<2||name.length>80)return json({error:"Display name must be between 2 and 80 characters."},400);data.displayName=name;}
+    if(body.bio!==undefined)data.bio=String(body.bio).trim().slice(0,240);
+    const now=new Date().toISOString();
+    await env.DB.prepare("UPDATE users SET data_json=?,updated_at=? WHERE id=?").bind(JSON.stringify(data),now,user.id).run();
+    const refreshed={...row,data_json:JSON.stringify(data),updated_at:now};
+    return json({user:{...parse<Record<string,unknown>>(JSON.stringify(data),{}),id:user.id,email:user.email,role:user.role,status:user.status,planId:user.plan_id,createdAt:row.created_at,updatedAt:now,lastLoginAt:data.lastLoginAt||null,emailVerified:Boolean(data.emailVerified),avatarUrl:data.avatarUrl||null}});
+  }
+
+  if(path==="/api/settings/password"&&request.method==="POST"){
+    let body:Record<string,unknown>;
+    try{body=await request.json() as Record<string,unknown>;}catch{return json({error:"Invalid JSON body."},400);}
+    const current=String(body.currentPassword||""),next=String(body.newPassword||"");
+    if(next.length<8||next.length>128)return json({error:"New password must be between 8 and 128 characters."},400);
+    const row=await env.DB.prepare("SELECT data_json FROM users WHERE id=?").bind(user.id).first<{data_json:string}>();
+    if(!row)return json({error:"User not found."},404);
+    const data=parse<Record<string,unknown>>(row.data_json,{});
+    const verdict=await verifyPassword(current,String(data.passwordHash||""));
+    if(verdict==="legacy_reset_required")return json({error:"This account uses the legacy password format. Use the password recovery flow before changing it here."},409);
+    if(verdict!=="valid")return json({error:"Current password is incorrect."},401);
+    data.passwordHash=await hashPassword(next);
+    const now=new Date().toISOString();
+    await env.DB.prepare("UPDATE users SET data_json=?,updated_at=? WHERE id=?").bind(JSON.stringify(data),now,user.id).run();
+    return json({ok:true,message:"Password changed successfully."});
+  }
+
+  if(path==="/api/notifications"&&request.method==="GET"){
+    const rows=await env.DB.prepare("SELECT id,action,created_at,data_json FROM activity_logs WHERE user_id=? ORDER BY created_at DESC LIMIT 12").bind(user.id)
+      .all<{id:string;action:string;created_at:string;data_json:string}>();
+    return json({notifications:(rows.results||[]).map(r=>({...parse<Record<string,unknown>>(r.data_json,{}),id:r.id,userId:user.id,action:r.action,createdAt:r.created_at}))});
   }
 
   if(path==="/api/domains"&&request.method==="GET"){
