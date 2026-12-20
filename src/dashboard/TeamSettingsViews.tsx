@@ -251,7 +251,7 @@ export function SettingsView({
         </div>
       )}
 
-      {!config?.hasAdminUser && (
+      {config && !config.hasAdminUser && (
         <div className="rounded-[26px] bg-[#FCFCFC] border border-[#141123]/10 p-6 space-y-3">
           <div>
             <h2 className="text-[16px] font-medium text-[#141123]">First Administrator Setup</h2>
