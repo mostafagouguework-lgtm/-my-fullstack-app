@@ -99,7 +99,78 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     return json({project:projectView(row,[],origin)},201);
   }
 
+  if(path==="/api/dashboard/overview"&&request.method==="GET"){
+    const [projectCount,deployCount,publishedCount,failedCount,storage,domainCount,depRows,activityRows,planRow]=await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS count FROM projects WHERE user_id=?").bind(user.id).first<{count:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS count FROM deployments WHERE user_id=?").bind(user.id).first<{count:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS count FROM deployments WHERE user_id=? AND status='published'").bind(user.id).first<{count:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS count FROM deployments WHERE user_id=? AND status='failed'").bind(user.id).first<{count:number}>(),
+      env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id=?").bind(user.id).first<{bytes:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS count FROM domains WHERE user_id=?").bind(user.id).first<{count:number}>(),
+      env.DB.prepare("SELECT id,project_id,user_id,version,status,created_at,data_json FROM deployments WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(user.id).all<DeploymentRow>(),
+      env.DB.prepare("SELECT id,action,created_at,data_json FROM activity_logs WHERE user_id=? ORDER BY created_at DESC LIMIT 8").bind(user.id).all<{id:string;action:string;created_at:string;data_json:string}>(),
+      env.DB.prepare("SELECT data_json FROM plans WHERE id=?").bind(user.plan_id).first<{data_json:string}>()
+    ]);
+    const plan=parse<Record<string,unknown>>(planRow?.data_json||"{}",{});
+    const depData=depRows.results||[];
+    const days=new Map<string,{date:string;published:number;failed:number}>();
+    for(const dep of depData){
+      const day=dep.created_at.slice(0,10);
+      const item=days.get(day)||{date:day.slice(5),published:0,failed:0};
+      if(dep.status==="published")item.published++;
+      if(dep.status==="failed")item.failed++;
+      days.set(day,item);
+    }
+    const projectRows=await env.DB.prepare("SELECT id,slug,data_json,production_deployment_id FROM projects WHERE user_id=?").bind(user.id).all<{id:string;slug:string;data_json:string;production_deployment_id:string|null}>();
+    const projectMap=new Map((projectRows.results||[]).map(p=>[p.id,p]));
+    const recentDeployments=depData.slice(0,6).map(d=>{
+      const p=projectMap.get(d.project_id);
+      const data=parse<Record<string,unknown>>(d.data_json,{});
+      return {...data,id:d.id,projectId:d.project_id,userId:d.user_id,version:d.version,status:d.status,createdAt:d.created_at,
+        projectName:p?parse<Record<string,unknown>>(p.data_json,{}).name||p.slug:"Unknown project",projectSlug:p?.slug||"",logs:undefined};
+    });
+    return json({stats:{totalProjects:projectCount?.count||0,projectLimit:plan.projectLimit||1,
+      successfulDeployments:publishedCount?.count||0,failedDeployments:failedCount?.count||0,totalDeployments:deployCount?.count||0,
+      storageUsedBytes:storage?.bytes||0,storageLimitBytes:plan.storageLimitBytes||0,domainsCount:domainCount?.count||0},
+      chartData:[...days.values()].sort((a,b)=>a.date.localeCompare(b.date)).slice(-14),
+      recentDeployments,recentActivity:(activityRows.results||[]).map(a=>({...parse<Record<string,unknown>>(a.data_json,{}),id:a.id,action:a.action,createdAt:a.created_at})),plan});
+  }
+
+  if(path==="/api/plans"&&request.method==="GET"){
+    const rows=await env.DB.prepare("SELECT data_json FROM plans ORDER BY rowid ASC").all<{data_json:string}>();
+    const config=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
+    const settings=parse<Record<string,unknown>>(config?.data_json||"{}",{});
+    return json({plans:(rows.results||[]).map(r=>parse<Record<string,unknown>>(r.data_json,{})),paymentsEnabled:settings.paymentsEnabled===true});
+  }
+
+  if(path==="/api/config/public"&&request.method==="GET"){
+    const row=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
+    const settings=parse<Record<string,unknown>>(row?.data_json||"{}",{});
+    const admin=await env.DB.prepare("SELECT COUNT(*) AS count FROM users WHERE role='admin'").first<{count:number}>();
+    return json({paymentsEnabled:settings.paymentsEnabled===true,smtpConfigured:settings.smtpConfigured===true,
+      baseDomain:settings.baseDomain||"",publicSitesBaseUrl:settings.publicSitesBaseUrl||"",
+      registrationOpen:settings.registrationOpen===true,maintenanceMode:settings.maintenanceMode===true,
+      maxUploadBytesDefault:settings.maxUploadBytesDefault||26214400,adminConfigured:(admin?.count||0)>0,
+      hasEnvAdminPasscode:false,hasAdminUser:(admin?.count||0)>0});
+  }
+
   const projectMatch=path.match(/^\/api\/projects\/([^/]+)$/);
+  if(projectMatch&&request.method==="PATCH"){
+    const project=await env.DB.prepare("SELECT id,user_id,slug,data_json,created_at,updated_at,production_deployment_id FROM projects WHERE id=? LIMIT 1").bind(projectMatch[1]).first<ProjectRow>();
+    if(!project||(project.user_id!==user.id&&user.role!=="admin"))return json({error:"Project not found."},404);
+    let body:Record<string,unknown>;
+    try{body=await request.json() as Record<string,unknown>;}catch{return json({error:"Invalid JSON body."},400);}
+    const data=parse<Record<string,unknown>>(project.data_json,{});
+    if(body.name!==undefined){const name=String(body.name).trim();if(name.length<2||name.length>64)return json({error:"Project name must be between 2 and 64 characters."},400);data.name=name;}
+    if(body.description!==undefined)data.description=String(body.description).trim().slice(0,240);
+    if(body.spaFallback!==undefined)data.spaFallback=Boolean(body.spaFallback);
+    const now=new Date().toISOString();
+    await env.DB.prepare("UPDATE projects SET data_json=?,updated_at=? WHERE id=?").bind(JSON.stringify(data),now,project.id).run();
+    project.data_json=JSON.stringify(data);project.updated_at=now;
+    const deps=await env.DB.prepare("SELECT id,project_id,user_id,version,status,created_at,data_json FROM deployments WHERE project_id=? ORDER BY version DESC").bind(project.id).all<DeploymentRow>();
+    return json({project:projectView(project,deps.results||[],origin)});
+  }
+
   if(projectMatch&&request.method==="GET"){
     const project=await env.DB.prepare("SELECT id,user_id,slug,production_deployment_id,data_json,created_at,updated_at FROM projects WHERE id=? LIMIT 1")
       .bind(projectMatch[1]).first<ProjectRow>();
