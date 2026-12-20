@@ -394,6 +394,19 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
           const response=await fetch("https://cloudflare-dns.com/dns-query?name="+encodeURIComponent(domain)+"&type=CNAME",{headers:{accept:"application/dns-json"}});
           if(response.ok){const dns=await response.json() as {Answer?:Array<{data?:string;type?:number}>};routingVerified=(dns.Answer||[]).some(a=>a.type===5&&String(a.data||"").toLowerCase().replace(/\.$/,"")===edgeTarget);}
         }catch{}
+        if(!routingVerified){
+          try{
+            const [domainA,targetA]=await Promise.all([
+              fetch("https://cloudflare-dns.com/dns-query?name="+encodeURIComponent(domain)+"&type=A",{headers:{accept:"application/dns-json"}}),
+              fetch("https://cloudflare-dns.com/dns-query?name="+encodeURIComponent(edgeTarget)+"&type=A",{headers:{accept:"application/dns-json"}})
+            ]);
+            if(domainA.ok&&targetA.ok){
+              const [left,right]=await Promise.all([domainA.json(),targetA.json()]) as [{Answer?:Array<{data?:string;type?:number}>},{Answer?:Array<{data?:string;type?:number}>}];
+              const targetIps=new Set((right.Answer||[]).filter(x=>x.type===1).map(x=>String(x.data||"")));
+              routingVerified=(left.Answer||[]).some(x=>x.type===1&&targetIps.has(String(x.data||"")));
+            }
+          }catch{}
+        }
       }
       let status=txtVerified&&routingVerified?"verified":"pending";
       let sslStatus="pending";
