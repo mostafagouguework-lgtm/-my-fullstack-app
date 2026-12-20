@@ -92,7 +92,7 @@ Never put the raw passcode in Git, D1, migrations, chat, or `wrangler.toml`.
 - Validated site files are stored under immutable versioned R2 keys.
 - D1 file metadata is inserted in bounded 200-file JSON chunks to stay below Worker/D1 binding limits; deployment publication, production pointer and queue completion are committed together only after all files have been written and the worker still owns its fenced lease.
 - Each retry writes to an attempt-specific R2 prefix, so a stale worker cannot delete or overwrite the current attempt's files.
-- Failed jobs use persisted retries/backoff. The archive is retained for retry; successful archives are removed.
+- Failed jobs use persisted retries/backoff. The archive is retained for retry; successful archives are removed on a best-effort basis; cleanup failures do not roll back published sites.
 - Cron polls D1 once per minute and processes one job per scheduled invocation. Cloudflare Queues is not yet configured.
 
 ZIP extraction and file buffering use Worker memory/CPU. Test realistic archive sizes and workload before production; this is not unlimited hosting capacity.
@@ -113,7 +113,7 @@ A domain is not routed to a project until Cloudflare reports both hostname statu
 
 ## Local and staging configuration
 
-Apply migrations `0001` through `0005` to a new D1 database before testing. The seed migration creates Free/Pro/Business plans and opens registration by default; it does not create an administrator.
+Apply migrations `0001` through `0006` to a new D1 database before testing. The seed migration creates Free/Pro/Business plans and opens registration by default; it does not create an administrator.
 
 For the normal Worker deployment, replace the D1 placeholder in `wrangler.toml`, set the correct R2 bucket and configure the bindings for your own account. Do not point this migration branch at production data until the live staging test and browser-level checks have passed.
 
