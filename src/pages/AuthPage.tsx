@@ -44,17 +44,13 @@ export function AuthPage({
         onSuccess();
       } else if (mode === 'register') {
         const res = await register(displayName, email, password);
-        if (res.verificationTokenPreview) {
-          setPreviewToken(res.verificationTokenPreview);
-          setInfo(
-            'Account created. SMTP email is not configured on this server, so you can verify your email right away with the preview token below.'
-          );
-          onNotify('success', 'Account created! Opening your dashboard.');
-          onSuccess();
-        } else {
-          onNotify('success', 'Account created! Welcome to GOG Deploy.');
-          onSuccess();
-        }
+        onNotify(
+          res.verificationEmailSent ? 'success' : 'info',
+          res.verificationEmailSent
+            ? 'Account created. Check your inbox for the email verification link.'
+            : 'Account created, but verification email delivery is not configured. Ask the platform operator to configure email delivery.'
+        );
+        onSuccess();
       } else if (mode === 'forgot-password') {
         const res = await apiFetch<{ message: string; resetTokenPreview?: string }>(
           '/api/auth/forgot-password',
