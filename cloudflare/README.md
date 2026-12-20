@@ -8,7 +8,7 @@ This branch contains a Cloudflare Worker implementation for the dashboard and st
 - `cloudflare/auth.ts` implements D1-backed registration, login, sessions, legacy password verification, email verification, password recovery and first-admin claiming.
 - `cloudflare/projects.ts` implements migrated project, deployment metadata, domain, team, profile/settings, notification and admin endpoints.
 - `cloudflare/deployments.ts` serves the authenticated starter ZIP, accepts ZIP uploads, stores archives in R2, writes D1 deployment jobs and processes one job per scheduled invocation.
-- `cloudflare/deployment-queue.ts` provides D1 lease, retry, cancellation and completion primitives.
+- `cloudflare/deployment-queue.ts` provides D1 lease, attempt-fenced ownership, retry, cancellation and completion primitives. Expired final attempts mark both the queue job and deployment failed.
 - Published files and archives live in R2; D1 stores users, sessions, projects, deployments, file metadata, domains and queue state.
 - Custom domains are served only when the matching D1 domain row has both `verification_status='verified'` and `ssl_status='active'`.
 
