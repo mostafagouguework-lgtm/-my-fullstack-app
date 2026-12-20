@@ -1,6 +1,7 @@
 import type { D1Database } from "./db";
 import { handleAuthRequest } from "./auth";
 import { handleDeploymentRequest, runDeploymentQueue } from "./deployments";
+import { handleProjectApi } from "./projects";
 
 interface R2ObjectBody {
   body: ReadableStream<Uint8Array>;
@@ -115,6 +116,8 @@ export default {
     if (authResponse) return authResponse;
     const deploymentResponse = await handleDeploymentRequest(request, env);
     if (deploymentResponse) return deploymentResponse;
+    const projectResponse = await handleProjectApi(request, env);
+    if (projectResponse) return projectResponse;
     const url = new URL(request.url);
     const versionMatch = url.pathname.match(/^\/sites\/([a-z0-9-]+)\/v\/(\d+)(?:\/(.*))?$/i);
     if (versionMatch) {
