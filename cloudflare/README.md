@@ -155,7 +155,7 @@ Then set the repository Actions variable `ENABLE_CLOUDFLARE_LIVE_SMOKE` to `true
 
 ## Known limitations
 
-- The remaining Express-only endpoints and full billing/analytics parity are not migrated.
+- The legacy `/api/auth/admin-passcode` backdoor is intentionally not migrated; use the verified-email first-administrator claim flow instead. Billing/checkout, payment processing and full analytics parity are not implemented in this migration.
 - Cron polling processes one deployment per minute; Cloudflare Queues and higher-throughput processing are future work.
 - ZIP extraction is memory/CPU bounded and needs realistic load testing.
 - The live staging workflow has not passed against a real Cloudflare account until a run is explicitly green.
