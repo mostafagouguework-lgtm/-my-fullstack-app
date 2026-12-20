@@ -1,7 +1,8 @@
 import type { D1Database } from "./db";
 import { getSessionUser, type AuthUser } from "./auth";
 
-interface Env { DB: D1Database; }
+interface R2Bucket { delete(keys:string|string[]):Promise<void>; }
+interface Env { DB: D1Database; SITES:R2Bucket; }
 interface ProjectRow {
   id:string; user_id:string; slug:string; production_deployment_id:string|null;
   data_json:string; created_at:string; updated_at:string;
@@ -47,6 +48,7 @@ function projectView(row:ProjectRow,deployments:DeploymentRow[],requestOrigin:st
     productionDeploymentId:row.production_deployment_id,
     frameworkHint:data.frameworkHint||"Static website",createdAt:row.created_at,updatedAt:row.updated_at,
     deploymentCount:own.length,
+    storageUsedBytes:own.reduce((sum,d)=>sum+Number(parse<Record<string,unknown>>(d.data_json,{}).storageSize||0),0),
     latestDeployment:latest?{
       id:latest.id,version:latest.version,status:latest.status,createdAt:latest.created_at,
       publishedAt:latestData?.publishedAt||null,errorMessage:latestData?.errorMessage||null,
@@ -169,6 +171,96 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
       registrationOpen:settings.registrationOpen===true,maintenanceMode:settings.maintenanceMode===true,
       maxUploadBytesDefault:settings.maxUploadBytesDefault||26214400,adminConfigured:(admin?.count||0)>0,
       hasEnvAdminPasscode:false,hasAdminUser:(admin?.count||0)>0});
+  }
+
+  if(path==="/api/domains"&&request.method==="GET"){
+    const rows=await env.DB.prepare("SELECT id,project_id,user_id,data_json FROM domains WHERE user_id=? ORDER BY rowid DESC").bind(user.id).all<{id:string;project_id:string;user_id:string;data_json:string}>();
+    const projects=await env.DB.prepare("SELECT id,slug,data_json FROM projects WHERE user_id=?").bind(user.id).all<{id:string;slug:string;data_json:string}>();
+    const byId=new Map((projects.results||[]).map(p=>[p.id,p]));
+    const config=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
+    const settings=parse<Record<string,unknown>>(config?.data_json||"{}",{});
+    return json({domains:(rows.results||[]).map(row=>{
+      const data=parse<Record<string,unknown>>(row.data_json,{});
+      const project=byId.get(row.project_id);
+      return {...data,id:row.id,projectId:row.project_id,userId:row.user_id,projectName:project?parse<Record<string,unknown>>(project.data_json,{}).name||project.slug:"Unknown project",projectSlug:project?.slug||""};
+    }),baseDomain:settings.baseDomain||""});
+  }
+
+  if(path==="/api/domains"&&request.method==="POST"){
+    let body:Record<string,unknown>;
+    try{body=await request.json() as Record<string,unknown>;}catch{return json({error:"Invalid JSON body."},400);}
+    const projectId=String(body.projectId||"");
+    const domain=String(body.domain||"").trim().toLowerCase().replace(/\.$/,"");
+    const planRow=await env.DB.prepare("SELECT data_json FROM plans WHERE id=?").bind(user.plan_id).first<{data_json:string}>();
+    const plan=parse<Record<string,unknown>>(planRow?.data_json||"{}",{});
+    if(plan.customDomainsAllowed!==true)return json({error:"Custom domains are not included in your current plan."},403);
+    const project=await env.DB.prepare("SELECT id,slug FROM projects WHERE id=? AND user_id=?").bind(projectId,user.id).first<{id:string;slug:string}>();
+    if(!project)return json({error:"Selected project not found."},404);
+    if(domain.length>253||!domain.includes(".")||!domain.split(".").every(label=>label.length>0&&label.length<=63&&/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))||/^(?:localhost|.*\.localhost)$/i.test(domain))return json({error:"Enter a valid public domain name."},400);
+    const existing=await env.DB.prepare("SELECT id FROM domains WHERE domain=? COLLATE NOCASE").bind(domain).first<{id:string}>();
+    if(existing)return json({error:"This domain is already registered on GOG Deploy."},409);
+    const now=new Date().toISOString(),domainId=newId("dom"),token=newId("verify").replace(/_/g,"");
+    const config=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
+    const settings=parse<Record<string,unknown>>(config?.data_json||"{}",{});
+    const target=settings.baseDomain?"edge."+String(settings.baseDomain):"YOUR_HOSTING_EDGE_CNAME";
+    const prior=await env.DB.prepare("SELECT id FROM domains WHERE project_id=? LIMIT 1").bind(projectId).first<{id:string}>();
+    const record={id:domainId,projectId,userId:user.id,domain,isPrimary:!prior,verificationToken:token,verificationStatus:"pending",sslStatus:"pending",lastCheckedAt:null,verificationError:null,
+      dnsRecords:[{type:"TXT",name:"_gogdeploy."+domain,value:"gogdeploy-verify="+token,purpose:"Domain ownership verification"},{type:"CNAME",name:domain,value:target,purpose:"Route traffic to GOG Deploy hosting edge"}],createdAt:now};
+    await env.DB.prepare("INSERT INTO domains (id,domain,project_id,user_id,verification_status,ssl_status,data_json) VALUES (?,?,?,?,?,?,?)").bind(domainId,domain,projectId,user.id,"pending","pending",JSON.stringify(record)).run();
+    await env.DB.prepare("INSERT INTO activity_logs (id,user_id,action,created_at,data_json) VALUES (?,?,?,?,?)").bind(newId("act"),user.id,"domain.added",now,JSON.stringify({summary:"Added custom domain "+domain,domain,projectId})).run();
+    return json({domain:record},201);
+  }
+
+  const domainMatch=path.match(/^\/api\/domains\/([^/]+)(?:\/(verify|primary))?$/);
+  if(domainMatch){
+    const domainRow=await env.DB.prepare("SELECT id,project_id,user_id,data_json FROM domains WHERE id=? LIMIT 1").bind(domainMatch[1]).first<{id:string;project_id:string;user_id:string;data_json:string}>();
+    if(!domainRow||(domainRow.user_id!==user.id&&user.role!=="admin"))return json({error:"Domain not found."},404);
+    const domainData=parse<Record<string,unknown>>(domainRow.data_json,{});
+    if(domainMatch[2]==="verify"&&request.method==="POST"){
+      const domain=String(domainData.domain||""),token=String(domainData.verificationToken||"");
+      const baseConfig=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
+      const settings=parse<Record<string,unknown>>(baseConfig?.data_json||"{}",{});
+      const baseDomain=String(settings.baseDomain||"");
+      let txtVerified=false,routingVerified=false;
+      try{
+        const response=await fetch("https://cloudflare-dns.com/dns-query?name="+encodeURIComponent("_gogdeploy."+domain)+"&type=TXT",{headers:{accept:"application/dns-json"}});
+        if(response.ok){const dns=await response.json() as {Answer?:Array<{data?:string}>};txtVerified=(dns.Answer||[]).some(a=>String(a.data||"").replace(/^"|"$/g,"").replace(/\\"/g,'"')==="gogdeploy-verify="+token);}
+      }catch{}
+      if(baseDomain){
+        try{
+          const response=await fetch("https://cloudflare-dns.com/dns-query?name="+encodeURIComponent(domain)+"&type=CNAME",{headers:{accept:"application/dns-json"}});
+          if(response.ok){const dns=await response.json() as {Answer?:Array<{data?:string;type?:number}>};routingVerified=(dns.Answer||[]).some(a=>a.type===5&&String(a.data||"").toLowerCase().replace(/\.$/,"")===("edge."+baseDomain).toLowerCase());}
+        }catch{}
+      }
+      const status=txtVerified?"verified":"pending";
+      const sslStatus=txtVerified?"awaiting_edge_config":"pending";
+      const message=txtVerified?(routingVerified?"Ownership TXT and CNAME routing verified. HTTPS still requires Cloudflare custom-hostname activation.":"Ownership TXT verified. Configure BASE_DOMAIN and edge routing to continue."):"TXT ownership record was not found or its token does not match.";
+      const updated={...domainData,verificationStatus:status,sslStatus,lastCheckedAt:new Date().toISOString(),verificationError:txtVerified?null:message};
+      await env.DB.prepare("UPDATE domains SET verification_status=?,ssl_status=?,data_json=? WHERE id=?").bind(status,sslStatus,JSON.stringify(updated),domainRow.id).run();
+      return json({domain:updated,check:{status,sslStatus,txtVerified,routingVerified,message}});
+    }
+    if(domainMatch[2]==="primary"&&request.method==="PATCH"){
+      await env.DB.prepare("UPDATE domains SET data_json=json_set(data_json,'$.isPrimary',json('false')) WHERE project_id=?").bind(domainRow.project_id).run();
+      domainData.isPrimary=true;
+      await env.DB.prepare("UPDATE domains SET data_json=json_set(data_json,'$.isPrimary',json('true')) WHERE id=?").bind(domainRow.id).run();
+      return json({domain:domainData});
+    }
+    if(!domainMatch[2]&&request.method==="DELETE"){await env.DB.prepare("DELETE FROM domains WHERE id=?").bind(domainRow.id).run();return json({ok:true});}
+  }
+
+  const projectDeleteMatch=path.match(/^\/api\/projects\/([^/]+)$/);
+  if(projectDeleteMatch&&request.method==="DELETE"){
+    const project=await env.DB.prepare("SELECT id,user_id FROM projects WHERE id=? LIMIT 1").bind(projectDeleteMatch[1]).first<{id:string;user_id:string}>();
+    if(!project||(project.user_id!==user.id&&user.role!=="admin"))return json({error:"Project not found."},404);
+    const active=await env.DB.prepare("SELECT id FROM deployment_jobs WHERE deployment_id IN (SELECT id FROM deployments WHERE project_id=?) AND status='processing' LIMIT 1").bind(project.id).first<{id:string}>();
+    if(active)return json({error:"A deployment is currently processing. Wait for it to finish before deleting this project."},409);
+    const files=await env.DB.prepare("SELECT object_key FROM deployment_files WHERE project_id=?").bind(project.id).all<{object_key:string}>();
+    const archives=await env.DB.prepare("SELECT archive_object_key AS object_key FROM deployment_jobs WHERE deployment_id IN (SELECT id FROM deployments WHERE project_id=?)").bind(project.id).all<{object_key:string}>();
+    const keys=[...(files.results||[]),...(archives.results||[])].map(x=>x.object_key);
+    try{for(let i=0;i<keys.length;i+=1000)await env.SITES.delete(keys.slice(i,i+1000));}
+    catch{return json({error:"Storage cleanup failed. The project was not deleted; please retry."},502);}
+    await env.DB.prepare("DELETE FROM projects WHERE id=?").bind(project.id).run();
+    return json({ok:true});
   }
 
   const projectMatch=path.match(/^\/api\/projects\/([^/]+)$/);
