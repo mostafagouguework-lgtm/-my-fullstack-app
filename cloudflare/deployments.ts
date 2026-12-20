@@ -236,13 +236,65 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     try { if (new URL(requestOriginHeader).host !== url.host) return response({error:"Request origin verification failed."},403); }
     catch { return response({error:"Invalid request origin."},403); }
   }
-  let form: FormData;
-  try { form = await request.formData(); } catch { return response({error:"Expected multipart form data with an archive field."},400); }
-  const archive = form.get("archive");
-  if (!(archive instanceof File)) return response({error:"Please select a .zip archive to upload."},400);
+  let form: FormData | null = null;
+  let archive: File | null = null;
+  let archiveName = "site.zip";
+  let archiveSize = 0;
+  let archiveStream: ReadableStream<Uint8Array> | null = null;
+  let projectName = "";
+  let projectSlug = "";
+  let projectDescription = "";
+  let projectSpaFallback = true;
+  let zipSignature = new Uint8Array(0);
+  const contentType = request.headers.get("content-type") || "";
+  const rawZipUpload = contentType.toLowerCase().startsWith("application/zip");
+  if (rawZipUpload) {
+    if (!request.body) return response({error:"ZIP upload body is empty."},400);
+    archiveName = (url.searchParams.get("filename") || "site.zip").split(/[\\/]/).pop()!.slice(0,180) || "site.zip";
+    archiveSize = Number(request.headers.get("content-length") || 0);
+    const [probeStream, uploadStream] = request.body.tee();
+    const reader = probeStream.getReader();
+    const prefix = new Uint8Array(4);
+    let prefixLength = 0;
+    while (prefixLength < 4) {
+      const part = await reader.read();
+      if (part.done) break;
+      const take = Math.min(part.value.byteLength,4-prefixLength);
+      prefix.set(part.value.subarray(0,take),prefixLength);
+      prefixLength += take;
+    }
+    await reader.cancel();
+    zipSignature = prefix.subarray(0,prefixLength);
+    archiveStream = uploadStream;
+    if (createAndDeploy) {
+      projectName = String(url.searchParams.get("name") || "").trim();
+      projectSlug = String(url.searchParams.get("slug") || projectName);
+      projectDescription = String(url.searchParams.get("description") || "").trim().slice(0,240);
+      projectSpaFallback = url.searchParams.get("spaFallback") !== "false";
+    }
+  } else {
+    try { form = await request.formData(); } catch { return response({error:"Expected a ZIP body or multipart form data with an archive field."},400); }
+    const selected = form.get("archive");
+    if (!(selected instanceof File)) return response({error:"Please select a .zip archive to upload."},400);
+    archive = selected;
+    archiveName = archive.name.slice(0,180);
+    archiveSize = archive.size;
+    archiveStream = archive.stream();
+    zipSignature = new Uint8Array(await archive.slice(0,4).arrayBuffer());
+    if (createAndDeploy) {
+      projectName = String(form.get("name") || "").trim();
+      projectSlug = String(form.get("slug") || projectName);
+      projectDescription = String(form.get("description") || "").trim().slice(0,240);
+      projectSpaFallback = form.get("spaFallback") !== "false";
+    }
+  }
+  if (!archiveStream) return response({error:"Please select a .zip archive to upload."},400);
+  if (zipSignature.length < 4 || zipSignature[0] !== 0x50 || zipSignature[1] !== 0x4b) {
+    return response({error:"Invalid ZIP archive."},400);
+  }
   const plan = await getPlan(env.DB,user);
   const maxBytes = Math.min(100*1024*1024, Math.max(1, Number(plan.maxUploadBytes || 25*1024*1024)));
-  if (archive.size <= 0 || archive.size > maxBytes) return response({error:`Archive exceeds the upload limit of ${Math.round(maxBytes/1048576)} MB.`},413);
+  if (archiveSize > maxBytes) return response({error:\`Archive exceeds the upload limit of \${Math.round(maxBytes/1048576)} MB.\`},413);
   const monthStart = new Date();
   monthStart.setUTCDate(1); monthStart.setUTCHours(0,0,0,0);
   const monthly = await env.DB.prepare("SELECT COUNT(*) AS count FROM deployments WHERE user_id = ? AND created_at >= ?").bind(user.id,monthStart.toISOString()).first<{count:number}>();
@@ -253,15 +305,15 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
   if (createAndDeploy) {
     const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM projects WHERE user_id = ?").bind(user.id).first<{count:number}>();
     if ((count?.count || 0) >= Number(plan.projectLimit || 1)) return response({error:"Project limit reached for this plan."},403);
-    const name = String(form.get("name") || "").trim();
-    const slug = slugify(String(form.get("slug") || name));
-    const description = String(form.get("description") || "").trim().slice(0,240);
+    const name = projectName;
+    const slug = slugify(projectSlug || name);
+    const description = projectDescription;
     if (name.length < 2 || name.length > 64 || !validSlug(slug)) return response({error:"Invalid project name or URL slug."},400);
     const exists = await env.DB.prepare("SELECT id FROM projects WHERE slug = ? COLLATE NOCASE").bind(slug).first<{id:string}>();
     if (exists) return response({error:"This project URL is already in use."},409);
     const now = new Date().toISOString();
     const projectId = id("prj");
-    const projectData = {name,description,spaFallback:form.get("spaFallback") !== "false",frameworkHint:"Processing..."};
+    const projectData = {name,description,spaFallback:projectSpaFallback,frameworkHint:"Processing..."};
     await env.DB.prepare("INSERT INTO projects (id,user_id,slug,production_deployment_id,data_json,created_at,updated_at) VALUES (?,?,?,NULL,?,?,?)")
       .bind(projectId,user.id,slug,JSON.stringify(projectData),now,now).run();
     project = {id:projectId,user_id:user.id,slug,production_deployment_id:null,data_json:JSON.stringify(projectData),created_at:now,updated_at:now};
@@ -276,15 +328,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
     return response({error:"Your storage quota is full."},403);
   }
-  // ZIP decompression runs in the scheduled consumer, not in the upload request.
-  // This keeps request CPU bounded; the consumer performs full path, symlink,
-  // file-count, compression-ratio and expanded-size validation.
-  const archiveBytes = await archive.arrayBuffer();
-  const signature = new Uint8Array(archiveBytes,0,Math.min(4,archiveBytes.byteLength));
-  if (signature.length < 4 || signature[0] !== 0x50 || signature[1] !== 0x4b) {
-    if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
-    return response({error:"Invalid ZIP archive."},400);
-  }
+  // The ZIP body is streamed directly to R2; full archive parsing happens in the scheduled consumer.
 
   const maxVersion = await env.DB.prepare("SELECT COALESCE(MAX(version),0) AS version FROM deployments WHERE project_id = ?").bind(project.id).first<{version:number}>();
   const version = (maxVersion?.version || 0)+1;
@@ -293,13 +337,26 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
   const archiveKey = `archives/${user.id}/${deploymentId}.zip`;
   const requestOrigin = url.origin;
   const depData: DeploymentData = {
-    publicUrl:null,versionUrl:null,sourceFileName:archive.name.slice(0,180),sourceArchiveBytes:archive.size,
+    publicUrl:null,versionUrl:null,sourceFileName:archiveName,sourceArchiveBytes:archiveSize,
     fileCount:0,storageSize:0,errorMessage:null,logs:[{timestamp:now,level:"info",stage:"queued",message:"Deployment accepted and queued for processing."}],
     createdAt:now,startedAt:null,publishedAt:null,finishedAt:null
   };
-  try { await env.SITES.put(archiveKey,archiveBytes,{httpMetadata:{contentType:"application/zip"}}); }
-  catch (error) {
+  let streamedArchiveBytes = 0;
+  const limitedArchiveStream = archiveStream.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
+    transform(chunk,controller) {
+      streamedArchiveBytes += chunk.byteLength;
+      if (streamedArchiveBytes > maxBytes) throw new Error("UPLOAD_LIMIT_EXCEEDED");
+      controller.enqueue(chunk);
+    }
+  }));
+  try {
+    await env.SITES.put(archiveKey,limitedArchiveStream,{httpMetadata:{contentType:"application/zip"}});
+    archiveSize = streamedArchiveBytes;
+    if (archiveSize < 4) throw new Error("Invalid ZIP archive.");
+  } catch (error) {
+    try { await env.SITES.delete(archiveKey); } catch {}
     if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
+    if (error instanceof Error && error.message === "UPLOAD_LIMIT_EXCEEDED") return response({error:`Archive exceeds the upload limit of ${Math.round(maxBytes/1048576)} MB.`},413);
     throw error;
   }
   const jobId=id("job");
@@ -316,7 +373,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
     throw error;
   }
-  const deployment = {id:deploymentId,projectId:project.id,userId:user.id,version,status:"queued",publicUrl:null,versionUrl:null,sourceFileName:archive.name,sourceArchiveBytes:archive.size,fileCount:0,storageSize:0,errorMessage:null,logs:depData.logs,createdAt:now,startedAt:null,publishedAt:null,finishedAt:null,rolledBackFromId:null};
+  const deployment = {id:deploymentId,projectId:project.id,userId:user.id,version,status:"queued",publicUrl:null,versionUrl:null,sourceFileName:archiveName,sourceArchiveBytes:archiveSize,fileCount:0,storageSize:0,errorMessage:null,logs:depData.logs,createdAt:now,startedAt:null,publishedAt:null,finishedAt:null,rolledBackFromId:null};
   return response(createAndDeploy ? {project:{id:project.id,userId:user.id,name:JSON.parse(project.data_json).name,slug:project.slug},deployment} : {deployment},202);
 }
 
