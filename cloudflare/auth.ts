@@ -47,8 +47,8 @@ export async function sha256Hex(value: string): Promise<string> {
 }
 
 /**
- * Worker-native password format. New hashes use PBKDF2-SHA256; the legacy
- * Express scrypt format is deliberately not misinterpreted as PBKDF2.
+ * Worker-native password format. New hashes use PBKDF2-SHA256. Legacy Express
+ * scrypt hashes are verified with scrypt-js and upgraded after valid login.
  */
 export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
