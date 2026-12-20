@@ -295,7 +295,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     return response({error:"Invalid ZIP archive."},400);
   }
   const plan = await getPlan(env.DB,user);
-  const maxBytes = Math.min(100*1024*1024, Math.max(1, Number(plan.maxUploadBytes || 25*1024*1024)));
+  const maxBytes = Math.min(25*1024*1024, Math.max(1, Number(plan.maxUploadBytes || 25*1024*1024)));
   if (archiveSize <= 0) { await cancelArchiveStream(); return response({error:"A known ZIP upload size is required. Please retry the upload."},411); }
   if (archiveSize > maxBytes) { await cancelArchiveStream(); return response({error:`Archive exceeds the upload limit of ${Math.round(maxBytes/1048576)} MB.`},413); }
   const monthStart = new Date();
@@ -401,7 +401,7 @@ async function processOneJob(env: Env): Promise<void> {
       .bind(job.user_id).first<{data_json:string}>();
     let plan: PlanData = {};
     try { plan = planRow ? JSON.parse(planRow.data_json) as PlanData : {}; } catch {}
-    const maxExpanded = Math.min(100*1024*1024,Math.max(1,Number(plan.maxExpandedBytesPerDeployment || 100*1024*1024)));
+    const maxExpanded = Math.min(25*1024*1024,Math.max(1,Number(plan.maxExpandedBytesPerDeployment || 25*1024*1024)));
     const files = await extractArchive(await archive.arrayBuffer(),Math.min(5000,Number(plan.maxFilesPerDeployment || 1000)),maxExpanded);
     const total = files.reduce((sum,f)=>sum+f.bytes.byteLength,0);
     const userUsage = await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id=?").bind(job.user_id).first<{bytes:number}>();
