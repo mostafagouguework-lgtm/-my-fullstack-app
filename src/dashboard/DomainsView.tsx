@@ -11,6 +11,7 @@ export function DomainsView({
   const [domains, setDomains] = useState<DomainRecord[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [baseDomain, setBaseDomain] = useState('');
+  const [customDomainTargetConfigured, setCustomDomainTargetConfigured] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [domainInput, setDomainInput] = useState('');
   const [loading, setLoading] = useState(true);
@@ -21,11 +22,12 @@ export function DomainsView({
     setLoading(true);
     try {
       const [domRes, prjRes] = await Promise.all([
-        apiFetch<{ domains: DomainRecord[]; baseDomain: string }>('/api/domains'),
+        apiFetch<{ domains: DomainRecord[]; baseDomain: string; customDomainTargetConfigured: boolean }>('/api/domains'),
         apiFetch<{ projects: ProjectSummary[] }>('/api/projects'),
       ]);
       setDomains(domRes.domains);
       setBaseDomain(domRes.baseDomain);
+      setCustomDomainTargetConfigured(domRes.customDomainTargetConfigured === true);
       setProjects(prjRes.projects);
       if (prjRes.projects.length > 0 && !selectedProjectId) {
         setSelectedProjectId(prjRes.projects[0].id);
@@ -62,10 +64,10 @@ export function DomainsView({
     try {
       const res = await apiFetch<{
         domain: DomainRecord;
-        check: { status: string; message: string };
+        check: { status: string; sslStatus: string; message: string };
       }>(`/api/domains/${domainId}/verify`, { method: 'POST' });
       onNotify(
-        res.check.status === 'verified' ? 'success' : 'info',
+        res.check.status === 'verified' && res.check.sslStatus === 'active' ? 'success' : 'info',
         res.check.message
       );
       await load();
@@ -107,13 +109,13 @@ export function DomainsView({
         </p>
       </div>
 
-      {!baseDomain && (
+      {(!baseDomain || !customDomainTargetConfigured) && (
         <div className="rounded-[24px] bg-[#100C20] text-[#FCFCFC] p-6 text-[13.5px] leading-relaxed">
           <div className="text-[#F8EC9E] font-medium mb-1">
-            Wildcard hosting domain not configured on this server
+            Custom-domain edge target is not configured
           </div>
           <p className="text-[#B7B5C6]">
-            DNS ownership checks (TXT) run live right now. To activate live HTTPS routing for custom domains and <span className="font-mono-data text-[#FCFCFC]">*.yourdomain.com</span> subdomains, set <span className="font-mono-data text-[#FCFCFC]">BASE_DOMAIN</span> in your environment variables and point wildcard DNS to your hosting edge or Cloudflare Worker.
+            The platform operator must configure <span className="font-mono-data text-[#FCFCFC]">CF_CUSTOM_HOSTNAME_TARGET</span> with the exact Cloudflare for SaaS fallback CNAME target. Custom domains cannot be added until that real target is configured. DNS records and HTTPS will then be verified against Cloudflare.
           </p>
         </div>
       )}
