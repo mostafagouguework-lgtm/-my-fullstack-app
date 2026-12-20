@@ -78,6 +78,18 @@ The Worker auth routes now include one-time email verification, password reset, 
 - Email delivery uses the Resend HTTP API. Configure Worker secrets `RESEND_API_KEY` and `EMAIL_FROM`, plus the non-secret `APP_URL` variable. If email is not configured, no reset or verification token is exposed in an API response.
 - First-admin claim requires an authenticated account and `ADMIN_PASSCODE_SHA256` Worker secret containing the SHA-256 hex digest of a strong, one-time passcode. The SQL promotion is conditional on no administrator existing, so concurrent claims cannot create two first administrators. Never store the raw passcode in Git, D1 migrations, or `wrangler.toml`.
 
+Generate the passcode locally and store only its SHA-256 digest as the Worker secret. For example:
+
+```sh
+PASSCODE="$(openssl rand -hex 32)"
+printf '%s' "$PASSCODE" | sha256sum
+# Copy the 64-character digest into ADMIN_PASSCODE_SHA256.
+# Keep PASSCODE in a password manager; do not commit or paste it into chat.
+unset PASSCODE
+```
+
+The first account must also have a verified email. If no valid digest is configured, the public config reports the bootstrap as unavailable and the claim endpoint rejects the request.
+
 Configure secrets with Wrangler (use the staging config when testing staging):
 
 ```sh
