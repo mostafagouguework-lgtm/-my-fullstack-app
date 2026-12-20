@@ -77,5 +77,42 @@ jobs:
           sqlite3 /tmp/gog-deploy-test.sqlite "SELECT slug FROM plans ORDER BY slug;"
           test "$(sqlite3 /tmp/gog-deploy-test.sqlite "SELECT COUNT(*) FROM plans;")" -eq 3
           test "$(sqlite3 /tmp/gog-deploy-test.sqlite "SELECT COUNT(*) FROM platform_config WHERE id=1;")" -eq 1
+      - name: Test ZIP deployment validation
+        run: |
+          node --import tsx --input-type=module <<'NODE'
+          import JSZip from 'jszip';
+          import { cleanZipPath, extractArchive } from './cloudflare/deployments.ts';
+          const assert = (condition, message) => { if (!condition) throw new Error(message); };
+          assert(cleanZipPath('../secret.txt') === null, 'ZIP traversal path was accepted.');
+          assert(cleanZipPath('C:/secret.txt') === null, 'Windows absolute path was accepted.');
+          assert(cleanZipPath('assets/verylong/' + 'x'.repeat(181) + '.txt') === null, 'Oversized path segment was accepted.');
+          for (const name of ['.env', '.env.production', 'id_rsa', 'config.php', 'script.ps1', 'server.exe']) {
+            assert(cleanZipPath(name) === null, 'Restricted file was accepted: ' + name);
+          }
+          assert(cleanZipPath('assets/site.css') === 'assets/site.css', 'A normal static asset path was rejected.');
+          const valid = new JSZip();
+          valid.file('index.html', '<!doctype html><title>ok</title>');
+          valid.file('assets/payload.bin', new Uint8Array([0x50,0x4b,0x03,0x04,0x00,0x00,0x50,0x4b,0x01,0x02]), { binary: true });
+          const validBytes = await valid.generateAsync({ type: 'arraybuffer' });
+          const files = await extractArchive(validBytes, 20, 1024 * 1024);
+          assert(files.length === 2, 'A valid archive containing ZIP-like bytes in a file payload was rejected.');
+          assert(files.some(file => file.path === 'index.html'), 'Root index.html was not preserved.');
+          const collision = new JSZip();
+          collision.file('index.html', 'one');
+          collision.file('INDEX.HTML', 'two');
+          const collisionBytes = await collision.generateAsync({ type: 'arraybuffer' });
+          let rejected = false;
+          try { await extractArchive(collisionBytes, 20, 1024 * 1024); } catch { rejected = true; }
+          assert(rejected, 'Case-colliding archive paths were accepted.');
+          const prefixCollision = new JSZip();
+          prefixCollision.file('index.html', 'ok');
+          prefixCollision.file('assets', 'file');
+          prefixCollision.file('assets/app.js', 'code');
+          const prefixBytes = await prefixCollision.generateAsync({ type: 'arraybuffer' });
+          rejected = false;
+          try { await extractArchive(prefixBytes, 20, 1024 * 1024); } catch { rejected = true; }
+          assert(rejected, 'File/directory path collision was accepted.');
+          console.log('ZIP path, payload, and collision validation tests passed.');
+          NODE
       - name: Bundle Cloudflare Worker
         run: npx esbuild cloudflare/worker.ts --bundle --platform=browser --format=esm --outfile=/tmp/gog-deploy-worker.js
