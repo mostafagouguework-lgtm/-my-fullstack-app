@@ -96,7 +96,7 @@ export function NewDeploymentView({
 
     setSubmitting(true);
     try {
-      const uploadHeaders = { 'Content-Type': 'application/zip' };
+      const uploadHeaders = { 'Content-Type': 'application/zip', 'X-Upload-Size': String(file.size) };
       if (mode === 'existing') {
         if (!selectedProjectId) {
           setError('Choose a target project to deploy into.');
