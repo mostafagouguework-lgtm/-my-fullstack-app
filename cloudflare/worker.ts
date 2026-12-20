@@ -134,7 +134,7 @@ export default {
       return new Response("Method not allowed.", { status: 405, headers: { Allow: "GET, HEAD" } });
     }
     if (customDomain) {
-      const customPath = url.pathname.replace(/^\\/+/, "");
+      const customPath = url.pathname.replace(/^\/+/, "");
       return servePublishedSite(request, env, customDomain.slug, customPath);
     }
     const versionMatch = url.pathname.match(/^\/sites\/([a-z0-9-]+)\/v\/(\d+)(?:\/(.*))?$/i);
