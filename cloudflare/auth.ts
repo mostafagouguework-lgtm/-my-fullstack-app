@@ -67,9 +67,12 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   const iterations = Number(parts[1]);
   if (!Number.isInteger(iterations) || iterations < 100_000 || iterations > 1_000_000) return "invalid";
   try {
-    const salt = fromBase64Url(parts[2]);
+    const decodedSalt = fromBase64Url(parts[2]);
     const expected = fromBase64Url(parts[3]);
-    if (salt.length !== 16 || expected.length !== 32) return "invalid";
+    if (decodedSalt.length !== 16 || expected.length !== 32) return "invalid";
+    // Give Web Crypto an ArrayBuffer-backed view (not a SharedArrayBuffer-capable view).
+    const salt = new Uint8Array(new ArrayBuffer(decodedSalt.length));
+    salt.set(decodedSalt);
     const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
     const bits = new Uint8Array(await crypto.subtle.deriveBits(
       { name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256
