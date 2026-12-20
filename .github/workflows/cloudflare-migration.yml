@@ -51,6 +51,8 @@ jobs:
           const projects = readFileSync('cloudflare/projects.ts', 'utf8');
           const auth = readFileSync('cloudflare/auth.ts', 'utf8');
           const worker = readFileSync('cloudflare/worker.ts', 'utf8');
+          const queue = readFileSync('cloudflare/deployment-queue.ts', 'utf8');
+          const deployments = readFileSync('cloudflare/deployments.ts', 'utf8');
           const requiredPrefixes = ['/api/projects', '/api/deployments', '/api/dashboard/overview', '/api/admin', '/api/team', '/api/settings', '/api/notifications', '/api/domains'];
           for (const prefix of requiredPrefixes) {
             if (!projects.includes('"'+prefix+'"')) throw new Error('Missing API dispatch prefix: '+prefix);
@@ -63,6 +65,10 @@ jobs:
           }
           if (!worker.includes("d.ssl_status='active'")) throw new Error('Custom domains must only route after active TLS.');
           if (!worker.includes('url.pathname === "/api/health"')) throw new Error('Missing public health endpoint.');
+          if (!queue.includes("attempts = ? AND lease_expires_at > ?")) throw new Error('Deployment lease extension must be fenced by attempt number.');
+          if (!deployments.includes('attempt-${job.attempts}')) throw new Error('Deployment attempt objects must use isolated R2 keys.');
+          if (!deployments.includes('failureResult === "not_owned"')) throw new Error('Stale deployment workers must not mutate newer deployment state.');
+          if (!deployments.includes('WHERE ${leaseGuard}')) throw new Error('Deployment publication writes must be guarded by the active lease.');
           if (projects.includes('hasEnvAdminPasscode:false')) throw new Error('Public config must reflect the configured first-admin secret.');
           if (projects.includes('smtpConfigured:settings.smtpConfigured===true')) throw new Error('Public config must reflect Worker email environment bindings.');
           if (!projects.includes('hasEnvAdminPasscode:typeof env.ADMIN_PASSCODE_SHA256')) throw new Error('Missing first-admin secret readiness check.');
