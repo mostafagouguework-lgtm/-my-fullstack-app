@@ -434,7 +434,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
                 verification_errors?:string[];
                 ssl?:{
                   status?:string;
-                  validation_records?:Array<{txt_name?:string;txt_value?:string;http_url?:string;http_body?:string;status?:string}>;
+                  validation_records?:Array<{txt_name?:string;txt_value?:string;cname?:string;cname_target?:string;http_url?:string;http_body?:string;status?:string}>;
                   dcv_delegation_records?:Array<{cname?:string;cname_target?:string;txt_name?:string;txt_value?:string;http_url?:string;http_body?:string;status?:string}>;
                 };
               };
