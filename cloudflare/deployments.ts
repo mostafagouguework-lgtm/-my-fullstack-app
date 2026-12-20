@@ -24,7 +24,7 @@ interface ProjectRow {
 }
 interface PlanData {
   name?: string; projectLimit?: number; maxUploadBytes?: number; maxFilesPerDeployment?: number;
-  maxUploadBytesDefault?: number; storageLimitBytes?: number; deploymentLimitMonthly?: number;
+  maxUploadBytesDefault?: number; storageLimitBytes?: number; maxExpandedBytesPerDeployment?: number; deploymentLimitMonthly?: number;
 }
 interface DeploymentData {
   publicUrl: string | null; versionUrl: string | null; sourceFileName: string;
@@ -259,8 +259,8 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
     if (!project || (project.user_id !== user.id && user.role !== "admin")) return response({error:"Project not found."},404);
   }
   const used = await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id = ?").bind(user.id).first<{bytes:number}>();
-  const expandedLimit = Math.min(Number(plan.storageLimitBytes || 100*1024*1024),100*1024*1024);
-  if ((used?.bytes || 0) >= expandedLimit) {
+  const accountStorageLimit = Math.max(1,Number(plan.storageLimitBytes || 100*1024*1024));
+  if ((used?.bytes || 0) >= accountStorageLimit) {
     if (createAndDeploy && project) await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=?").bind(project.id,user.id).run();
     return response({error:"Your storage quota is full."},403);
   }
@@ -324,11 +324,12 @@ async function processOneJob(env: Env): Promise<void> {
       .bind(job.user_id).first<{data_json:string}>();
     let plan: PlanData = {};
     try { plan = planRow ? JSON.parse(planRow.data_json) as PlanData : {}; } catch {}
-    const maxExpanded = Math.min(Number(plan.storageLimitBytes || 100*1024*1024),100*1024*1024);
+    const maxExpanded = Math.min(100*1024*1024,Math.max(1,Number(plan.maxExpandedBytesPerDeployment || 100*1024*1024)));
     const files = await extractArchive(await archive.arrayBuffer(),Math.min(5000,Number(plan.maxFilesPerDeployment || 1000)),maxExpanded);
     const total = files.reduce((sum,f)=>sum+f.bytes.byteLength,0);
     const userUsage = await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id=?").bind(job.user_id).first<{bytes:number}>();
-    if ((userUsage?.bytes||0)+total > maxExpanded) throw new Error("Deployment exceeds the remaining account storage quota.");
+    const accountStorageLimit = Math.max(1,Number(plan.storageLimitBytes || 100*1024*1024));
+    if ((userUsage?.bytes||0)+total > accountStorageLimit) throw new Error("Deployment exceeds the remaining account storage quota.");
     await extendDeploymentLease(env.DB,job.id,job.attempts,240);
     for (const file of files) {
       const stillOwned = await extendDeploymentLease(env.DB,job.id,job.attempts,240);
