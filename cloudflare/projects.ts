@@ -340,7 +340,8 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     const byId=new Map((projects.results||[]).map(p=>[p.id,p]));
     const config=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
     const settings=parse<Record<string,unknown>>(config?.data_json||"{}",{});
-    return json({domains:(rows.results||[]).map(row=>{
+    const edgeTarget=env.CF_CUSTOM_HOSTNAME_TARGET||String(settings.customDomainTarget||"");
+    return json({customDomainTargetConfigured:Boolean(edgeTarget),domains:(rows.results||[]).map(row=>{
       const data=parse<Record<string,unknown>>(row.data_json,{});
       const project=byId.get(row.project_id);
       return {...data,id:row.id,projectId:row.project_id,userId:row.user_id,projectName:project?parse<Record<string,unknown>>(project.data_json,{}).name||project.slug:"Unknown project",projectSlug:project?.slug||""};
@@ -363,7 +364,8 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     const now=new Date().toISOString(),domainId=newId("dom"),token=newId("verify").replace(/_/g,"");
     const config=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
     const settings=parse<Record<string,unknown>>(config?.data_json||"{}",{});
-    const target=env.CF_CUSTOM_HOSTNAME_TARGET||String(settings.customDomainTarget||"")||(settings.baseDomain?"edge."+String(settings.baseDomain):"YOUR_HOSTING_EDGE_CNAME");
+    const target=env.CF_CUSTOM_HOSTNAME_TARGET||String(settings.customDomainTarget||"");
+    if(!target||target.includes("YOUR_HOSTING_EDGE_CNAME"))return json({error:"Custom-domain hosting is not configured yet. The platform operator must set CF_CUSTOM_HOSTNAME_TARGET to the real Cloudflare for SaaS fallback target."},503);
     const prior=await env.DB.prepare("SELECT id FROM domains WHERE project_id=? LIMIT 1").bind(projectId).first<{id:string}>();
     const record={id:domainId,projectId,userId:user.id,domain,isPrimary:!prior,verificationToken:token,verificationStatus:"pending",sslStatus:"pending",lastCheckedAt:null,verificationError:null,
       dnsRecords:[{type:"TXT",name:"_gogdeploy."+domain,value:"gogdeploy-verify="+token,purpose:"Domain ownership verification"},{type:"CNAME",name:domain,value:target,purpose:"Route traffic to GOG Deploy hosting edge"}],createdAt:now};
@@ -431,14 +433,14 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
               sslStatus=certificateStatus==="active"&&edgeStatus==="active"?"active":"pending";
               edgeMessage=sslStatus==="active"?"Cloudflare custom hostname and TLS certificate are active.":"Cloudflare accepted the hostname; edge validation and certificate issuance are still pending.";
             }else{
-              sslStatus="error";
+              sslStatus="failed";
               edgeMessage=(cf.errors||[]).map(e=>e.message||"Cloudflare API error").join("; ")||"Cloudflare could not provision this custom hostname.";
             }
           }catch{sslStatus="error";edgeMessage="Could not reach the Cloudflare custom-hostname API.";}
         }
       }
       const message=!txtVerified?"TXT ownership record was not found or its token does not match.":!routingVerified?"CNAME does not point to the configured Cloudflare edge target.":edgeMessage;
-      const updated={...domainData,verificationStatus:status,sslStatus,cloudflareHostnameId:cloudflareHostnameId||null,lastCheckedAt:new Date().toISOString(),verificationError:sslStatus==="error"?message:null};
+      const updated={...domainData,verificationStatus:status,sslStatus,cloudflareHostnameId:cloudflareHostnameId||null,lastCheckedAt:new Date().toISOString(),verificationError:sslStatus==="failed"?message:null};
       await env.DB.prepare("UPDATE domains SET verification_status=?,ssl_status=?,data_json=? WHERE id=?").bind(status,sslStatus,JSON.stringify(updated),domainRow.id).run();
       return json({domain:updated,check:{status,sslStatus,txtVerified,routingVerified,message}});
     }
