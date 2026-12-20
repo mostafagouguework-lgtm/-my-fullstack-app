@@ -215,7 +215,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
 </section></main><script src="./app.js"></script></body></html>`);
     zip.file("styles.css", `*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#E8E8E8;color:#141123;font-family:system-ui,-apple-system,sans-serif;padding:24px}.shell{max-width:680px;width:100%;background:#100C20;padding:18px;border-radius:36px;box-shadow:0 32px 80px rgba(16,12,32,.22)}.frame{background:#FCFCFC;border-radius:24px;padding:48px 40px}.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#5D5B66;margin:0 0 12px}h1{font-size:clamp(2rem,4vw,3rem);font-weight:500;letter-spacing:-.03em;margin:0 0 16px}.lead{font-size:16px;line-height:1.65;color:#5D5B66;margin:0 0 32px}.actions{display:flex;align-items:center;gap:16px;flex-wrap:wrap}button{background:#100C20;color:#FCFCFC;border:0;border-radius:999px;padding:12px 24px;font-size:14px;cursor:pointer}.mono{font-family:ui-monospace,monospace;font-size:13px;color:#5D5B66}`);
     zip.file("app.js", `document.getElementById('ping-btn').addEventListener('click',function(){document.getElementById('output').textContent='Client JS active · '+new Date().toLocaleTimeString();});`);
-    const archive = await zip.generateAsync({type:"uint8array",compression:"DEFLATE"});
+    const archive = await zip.generateAsync({type:"arraybuffer",compression:"DEFLATE"});
     return new Response(archive,{status:200,headers:{
       "Content-Type":"application/zip",
       "Content-Disposition":'attachment; filename="gog-starter-site.zip"',
