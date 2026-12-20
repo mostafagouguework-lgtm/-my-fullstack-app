@@ -113,7 +113,14 @@ jobs:
           rejected = false;
           try { await extractArchive(prefixBytes, 20, 1024 * 1024); } catch { rejected = true; }
           assert(rejected, 'File/directory path collision was accepted.');
-          console.log('ZIP path, payload, and collision validation tests passed.');
+          const oversized = new JSZip();
+          oversized.file('index.html', 'ok');
+          oversized.file('large.bin', new Uint8Array(1100 * 1024), { binary: true });
+          const oversizedBytes = await oversized.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+          rejected = false;
+          try { await extractArchive(oversizedBytes, 20, 1024 * 1024); } catch { rejected = true; }
+          assert(rejected, 'Archive exceeding the expanded-size limit was accepted.');
+          console.log('ZIP path, payload, collision, and expansion-limit validation tests passed.');
           NODE
       - name: Bundle Cloudflare Worker
         run: npx esbuild cloudflare/worker.ts --bundle --platform=browser --format=esm --outfile=/tmp/gog-deploy-worker.js
