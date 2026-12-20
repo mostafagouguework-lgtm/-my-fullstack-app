@@ -5,7 +5,7 @@ import { cancelQueuedDeploymentJob } from "./deployment-queue";
 interface R2Bucket { delete(keys:string|string[]):Promise<void>; }
 interface Env {
   DB: D1Database; SITES:R2Bucket;
-  CF_API_TOKEN?: string; CF_ZONE_ID?: string; CF_CUSTOM_HOSTNAME_TARGET?: string;
+  CF_API_TOKEN?: string; CF_ZONE_ID?: string; CF_CUSTOM_HOSTNAME_TARGET?: string; ADMIN_PASSCODE_SHA256?: string;
 }
 interface ProjectRow {
   id:string; user_id:string; slug:string; production_deployment_id:string|null;
@@ -82,7 +82,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
       baseDomain:settings.baseDomain||"",publicSitesBaseUrl:settings.publicSitesBaseUrl||"",
       registrationOpen:settings.registrationOpen===true,maintenanceMode:settings.maintenanceMode===true,
       maxUploadBytesDefault:settings.maxUploadBytesDefault||26214400,adminConfigured:(admin?.count||0)>0,
-      hasEnvAdminPasscode:false,hasAdminUser:(admin?.count||0)>0});
+      hasEnvAdminPasscode:Boolean(env.ADMIN_PASSCODE_SHA256),hasAdminUser:(admin?.count||0)>0});
   }
   const user=await currentUser(request,env.DB);
   if(!user)return json({error:"Authentication required. Please sign in."},401);
@@ -436,7 +436,17 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
       await env.DB.prepare("UPDATE domains SET data_json=json_set(data_json,'$.isPrimary',json('true')) WHERE id=?").bind(domainRow.id).run();
       return json({domain:domainData});
     }
-    if(!domainMatch[2]&&request.method==="DELETE"){await env.DB.prepare("DELETE FROM domains WHERE id=?").bind(domainRow.id).run();return json({ok:true});}
+    if(!domainMatch[2]&&request.method==="DELETE"){
+      const hostnameId=String(domainData.cloudflareHostnameId||"");
+      if(hostnameId&&env.CF_API_TOKEN&&env.CF_ZONE_ID){
+        try{
+          const removed=await fetch("https://api.cloudflare.com/client/v4/zones/"+encodeURIComponent(env.CF_ZONE_ID)+"/custom_hostnames/"+encodeURIComponent(hostnameId),{method:"DELETE",headers:{Authorization:"Bearer "+env.CF_API_TOKEN}});
+          if(!removed.ok)return json({error:"Cloudflare could not remove the custom hostname. The domain record was retained; retry after checking the Cloudflare zone."},502);
+        }catch{return json({error:"Could not reach Cloudflare to remove the custom hostname. The domain record was retained."},502);}
+      }
+      await env.DB.prepare("DELETE FROM domains WHERE id=?").bind(domainRow.id).run();
+      return json({ok:true});
+    }
   }
 
   const projectDeleteMatch=path.match(/^\/api\/projects\/([^/]+)$/);
