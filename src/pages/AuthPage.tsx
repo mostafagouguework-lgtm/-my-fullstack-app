@@ -146,9 +146,9 @@ export function AuthPage({
                 <p className="mt-2 text-[14.5px] text-[#5D5B66]">
                   {mode === 'login' && 'Sign in to manage projects, deployments, and domains.'}
                   {mode === 'register' && 'Start uploading and hosting static websites with isolated storage.'}
-                  {mode === 'forgot-password' && 'Enter your account email to generate a reset token.'}
-                  {mode === 'reset-password' && 'Paste your reset token and set a strong new password.'}
-                  {mode === 'verify-email' && 'Enter your verification token to confirm your email address.'}
+                  {mode === 'forgot-password' && 'Enter your account email and we will send a secure password-reset link if the account exists.'}
+                  {mode === 'reset-password' && 'Open the secure reset link sent to your email to choose a new password.'}
+                  {mode === 'verify-email' && 'Open the verification link sent to your email to confirm your address.'}
                 </p>
 
                 {error && (
