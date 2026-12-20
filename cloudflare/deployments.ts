@@ -107,7 +107,7 @@ function inspectRawZipNames(data: Uint8Array): void {
     const recordEnd = offset + 46 + nameLength + extraLength + commentLength;
     if (recordEnd > centralOffset + centralSize) throw new Error("ZIP central directory entry exceeds its declared bounds.");
     const rawName = decoder.decode(data.subarray(offset + 46, offset + 46 + nameLength));
-    if (!cleanZipPath(rawName)) throw new Error(\`Unsafe ZIP entry path: \${rawName.slice(0,120)}\`);
+    if (!cleanZipPath(rawName)) throw new Error(`Unsafe ZIP entry path: ${rawName.slice(0,120)}`);
     offset = recordEnd;
   }
   if (offset !== centralOffset + centralSize) throw new Error("ZIP central directory size does not match its entries.");
