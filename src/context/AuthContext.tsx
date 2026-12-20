@@ -15,7 +15,7 @@ interface AuthContextValue {
     displayName: string,
     email: string,
     password: string
-  ) => Promise<{ user: PublicUser; verificationTokenPreview?: string }>;
+  ) => Promise<{ user: PublicUser; verificationEmailSent: boolean }>;
   claimAdmin: (passcode: string) => Promise<void>;
   logout: () => Promise<void>;
   setUser: (user: PublicUser) => void;
@@ -83,7 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user: PublicUser;
         plan: PlanRecord;
         sessionToken: string;
-        verificationTokenPreview?: string;
+        verificationEmailSent?: boolean;
       }>('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({ displayName, email, password }),
@@ -92,7 +92,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(res.user);
       setPlan(res.plan);
       void refreshConfig();
-      return { user: res.user, verificationTokenPreview: res.verificationTokenPreview };
+      return { user: res.user, verificationEmailSent: res.verificationEmailSent === true };
     },
     [refreshConfig]
   );
