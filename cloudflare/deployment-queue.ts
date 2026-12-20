@@ -104,16 +104,16 @@ export async function failDeploymentJob(
 
   if (job.attempts >= Math.max(1, maxAttempts)) {
     const result = await db.prepare(
-      "UPDATE deployment_jobs SET status = 'failed', lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing'"
-    ).bind(now, jobId).run();
+      "UPDATE deployment_jobs SET status = 'failed', last_error = ?, lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing'"
+    ).bind(errorMessage.slice(0, 1000), now, jobId).run();
     return (result.meta?.changes ?? 0) === 1 ? "failed" : "not_owned";
   }
 
   const delaySeconds = Math.min(300, 5 * (2 ** Math.max(0, job.attempts - 1)));
   const availableAt = isoAfter(delaySeconds);
   const result = await db.prepare(
-    "UPDATE deployment_jobs SET status = 'queued', available_at = ?, lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing'"
-  ).bind(availableAt, now, jobId).run();
+    "UPDATE deployment_jobs SET status = 'queued', last_error = ?, available_at = ?, lease_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'processing'"
+  ).bind(errorMessage.slice(0, 1000), availableAt, now, jobId).run();
   return (result.meta?.changes ?? 0) === 1 ? "requeued" : "not_owned";
 }
 
