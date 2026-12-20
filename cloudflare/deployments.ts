@@ -325,7 +325,7 @@ async function processOneJob(env: Env): Promise<void> {
     for (const file of files) {
       const stillOwned = await extendDeploymentLease(env.DB,job.id,240);
       if (!stillOwned) throw new Error("Deployment processing lease was lost.");
-      const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/${file.path}`;
+      const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/attempt-${job.attempts}/${file.path}`;
       await env.SITES.put(key,file.bytes,{httpMetadata:{contentType:file.contentType,cacheControl:file.contentType.startsWith("text/html")?"no-cache":"public, max-age=3600"}});
       createdKeys.push(key);
     }
@@ -339,7 +339,7 @@ async function processOneJob(env: Env): Promise<void> {
     if (!leaseStillOwned) throw new Error("Deployment processing lease was lost before database publication.");
     const leaseGuard = "EXISTS (SELECT 1 FROM deployment_jobs WHERE id=? AND status='processing' AND attempts=? AND lease_expires_at > ?)";
     const statements = files.map(file => {
-      const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/${file.path}`;
+      const key = `sites/${job.user_id}/${deployment.project_id}/${deployment.id}/attempt-${job.attempts}/${file.path}`;
       return env.DB.prepare(`INSERT INTO deployment_files (id,deployment_id,project_id,user_id,object_key,file_path,size,data_json)
         SELECT ?,?,?,?,?,?,?,? WHERE ${leaseGuard}`)
         .bind(id("file"),deployment.id,deployment.project_id,job.user_id,key,file.path,file.bytes.byteLength,JSON.stringify({contentType:file.contentType}),job.id,job.attempts,now);
