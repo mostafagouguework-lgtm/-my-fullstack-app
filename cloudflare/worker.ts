@@ -24,6 +24,9 @@ interface Env {
   EMAIL_FROM?: string;
   APP_URL?: string;
   ADMIN_PASSCODE_SHA256?: string;
+  CF_API_TOKEN?: string;
+  CF_ZONE_ID?: string;
+  CF_CUSTOM_HOSTNAME_TARGET?: string;
 }
 
 interface PublishedFileRow {
@@ -123,6 +126,17 @@ export default {
     const projectResponse = await handleProjectApi(request, env);
     if (projectResponse) return projectResponse;
     const url = new URL(request.url);
+    const host = (url.hostname || "").toLowerCase();
+    const customDomain = await env.DB.prepare(
+      "SELECT p.slug FROM domains d JOIN projects p ON p.id=d.project_id WHERE lower(d.domain)=? AND d.verification_status='verified' AND d.ssl_status='active' LIMIT 1"
+    ).bind(host).first<{slug:string}>();
+    if (customDomain && request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method not allowed.", { status: 405, headers: { Allow: "GET, HEAD" } });
+    }
+    if (customDomain) {
+      const customPath = url.pathname.replace(/^\\/+/, "");
+      return servePublishedSite(request, env, customDomain.slug, customPath);
+    }
     const versionMatch = url.pathname.match(/^\/sites\/([a-z0-9-]+)\/v\/(\d+)(?:\/(.*))?$/i);
     if (versionMatch) {
       if (request.method !== "GET" && request.method !== "HEAD") {
