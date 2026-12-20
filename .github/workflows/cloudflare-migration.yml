@@ -62,6 +62,7 @@ jobs:
             throw new Error('Unsafe guessed custom-domain edge target fallback remains.');
           }
           if (!worker.includes("d.ssl_status='active'")) throw new Error('Custom domains must only route after active TLS.');
+          if (!worker.includes('url.pathname === "/api/health"')) throw new Error('Missing public health endpoint.');
           if (projects.includes('hasEnvAdminPasscode:false')) throw new Error('Public config must reflect the configured first-admin secret.');
           if (projects.includes('smtpConfigured:settings.smtpConfigured===true')) throw new Error('Public config must reflect Worker email environment bindings.');
           if (!projects.includes('hasEnvAdminPasscode:typeof env.ADMIN_PASSCODE_SHA256')) throw new Error('Missing first-admin secret readiness check.');
