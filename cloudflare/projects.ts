@@ -425,13 +425,50 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
             }else{
               cfResponse=await fetch("https://api.cloudflare.com/client/v4/zones/"+encodeURIComponent(env.CF_ZONE_ID)+"/custom_hostnames",{method:"POST",headers:{Authorization:"Bearer "+env.CF_API_TOKEN,"Content-Type":"application/json"},body:JSON.stringify({hostname:domain,ssl:{method:"http",type:"dv",settings:{http2:"on",tls_1_3:"on",min_tls_version:"1.2"}}})});
             }
-            const cf=await cfResponse.json() as {success?:boolean;errors?:Array<{message?:string}>;result?:{id?:string;status?:string;ssl?:{status?:string}}};
+            const cf=await cfResponse.json() as {
+              success?:boolean;errors?:Array<{message?:string}>;
+              result?:{
+                id?:string;status?:string;
+                ownership_verification?:{type?:string;name?:string;value?:string};
+                ownership_verification_http?:{http_url?:string;http_body?:string};
+                verification_errors?:string[];
+                ssl?:{
+                  status?:string;
+                  validation_records?:Array<{txt_name?:string;txt_value?:string;http_url?:string;http_body?:string;status?:string}>;
+                  dcv_delegation_records?:Array<{cname?:string;cname_target?:string;txt_name?:string;txt_value?:string;http_url?:string;http_body?:string;status?:string}>;
+                };
+              };
+            };
             if(cfResponse.ok&&cf.success&&cf.result){
               cloudflareHostnameId=String(cf.result.id||cloudflareHostnameId);
               const edgeStatus=String(cf.result.status||"").toLowerCase();
               const certificateStatus=String(cf.result.ssl?.status||"").toLowerCase();
               sslStatus=certificateStatus==="active"&&edgeStatus==="active"?"active":"pending";
-              edgeMessage=sslStatus==="active"?"Cloudflare custom hostname and TLS certificate are active.":"Cloudflare accepted the hostname; edge validation and certificate issuance are still pending.";
+              const dnsRecords=Array.isArray(domainData.dnsRecords)?[...(domainData.dnsRecords as Array<Record<string,unknown>>)]:[];
+              const upsertDnsRecord=(record:Record<string,unknown>)=>{
+                const index=dnsRecords.findIndex(existing=>existing.type===record.type&&existing.name===record.name);
+                if(index>=0)dnsRecords[index]={...dnsRecords[index],...record};else dnsRecords.push(record);
+              };
+              const ownership=cf.result.ownership_verification;
+              if(ownership?.type?.toLowerCase()==="txt"&&ownership.name&&ownership.value){
+                upsertDnsRecord({type:"TXT",name:ownership.name,value:ownership.value,purpose:"Cloudflare custom-hostname ownership verification"});
+              }
+              const ownershipHttp=cf.result.ownership_verification_http;
+              if(ownershipHttp?.http_url&&ownershipHttp.http_body){
+                upsertDnsRecord({type:"HTTP",name:ownershipHttp.http_url,value:ownershipHttp.http_body,purpose:"Cloudflare custom-hostname HTTP ownership challenge"});
+              }
+              const validationRecords=[
+                ...(cf.result.ssl?.validation_records||[]),
+                ...(cf.result.ssl?.dcv_delegation_records||[])
+              ];
+              for(const record of validationRecords){
+                if(record.txt_name&&record.txt_value)upsertDnsRecord({type:"TXT",name:record.txt_name,value:record.txt_value,purpose:"Cloudflare TLS certificate validation"});
+                if(record.cname&&record.cname_target)upsertDnsRecord({type:"CNAME",name:record.cname,value:record.cname_target,purpose:"Cloudflare delegated certificate validation"});
+                if(record.http_url&&record.http_body)upsertDnsRecord({type:"HTTP",name:record.http_url,value:record.http_body,purpose:"Cloudflare TLS HTTP validation challenge"});
+              }
+              domainData.dnsRecords=dnsRecords;
+              domainData.cloudflareVerificationErrors=cf.result.verification_errors||[];
+              edgeMessage=sslStatus==="active"?"Cloudflare custom hostname and TLS certificate are active.":"Cloudflare accepted the hostname; add any additional Cloudflare validation records shown below, then verify again.";
             }else{
               sslStatus="failed";
               edgeMessage=(cf.errors||[]).map(e=>e.message||"Cloudflare API error").join("; ")||"Cloudflare could not provision this custom hostname.";
