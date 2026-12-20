@@ -98,6 +98,11 @@ jobs:
           curl -fsS -c /tmp/gog-cookies.txt -H 'Content-Type: application/json' \
             -d "{\"email\":\"$EMAIL\",\"displayName\":\"Cloudflare Smoke\",\"password\":\"SmokePass-2026!\"}" \
             "$BASE/api/auth/register" | jq -e '.user.id'
+          curl -fsS -b /tmp/gog-cookies.txt "$BASE/api/domains" | jq -e '.domains | length == 0'
+          curl -fsS -b /tmp/gog-cookies.txt "$BASE/api/team" | jq -e '.members | length == 0'
+          curl -fsS -b /tmp/gog-cookies.txt "$BASE/api/notifications" | jq -e '.notifications | type == "array"'
+          ADMIN_STATUS=$(curl -sS -o /tmp/gog-admin-response.json -w '%{http_code}' -b /tmp/gog-cookies.txt "$BASE/api/admin/overview")
+          test "$ADMIN_STATUS" = "403"
           mkdir -p /tmp/gog-site
           printf '<!doctype html><title>GOG Cloudflare smoke</title><h1>R2 publish OK</h1>' > /tmp/gog-site/index.html
           (cd /tmp/gog-site && zip -q /tmp/gog-site.zip index.html)
