@@ -366,7 +366,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     const config=await env.DB.prepare("SELECT data_json FROM platform_config WHERE id=1").first<{data_json:string}>();
     const settings=parse<Record<string,unknown>>(config?.data_json||"{}",{});
     const target=env.CF_CUSTOM_HOSTNAME_TARGET||String(settings.customDomainTarget||"");
-    if(!target||target.includes("YOUR_HOSTING_EDGE_CNAME"))return json({error:"Custom-domain hosting is not configured yet. The platform operator must set CF_CUSTOM_HOSTNAME_TARGET to the real Cloudflare for SaaS fallback target."},503);
+    if(!target)return json({error:"Custom-domain hosting is not configured yet. The platform operator must set CF_CUSTOM_HOSTNAME_TARGET to the real Cloudflare for SaaS fallback target."},503);
     const prior=await env.DB.prepare("SELECT id FROM domains WHERE project_id=? LIMIT 1").bind(projectId).first<{id:string}>();
     const record={id:domainId,projectId,userId:user.id,domain,isPrimary:!prior,verificationToken:token,verificationStatus:"pending",sslStatus:"pending",lastCheckedAt:null,verificationError:null,
       dnsRecords:[{type:"TXT",name:"_gogdeploy."+domain,value:"gogdeploy-verify="+token,purpose:"Domain ownership verification"},{type:"CNAME",name:domain,value:target,purpose:"Route traffic to GOG Deploy hosting edge"}],createdAt:now};
