@@ -438,6 +438,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     }
     if(!domainMatch[2]&&request.method==="DELETE"){
       const hostnameId=String(domainData.cloudflareHostnameId||"");
+      if(hostnameId&&(!env.CF_API_TOKEN||!env.CF_ZONE_ID))return json({error:"Cloudflare API credentials are required to safely remove this custom hostname. The domain record was retained."},503);
       if(hostnameId&&env.CF_API_TOKEN&&env.CF_ZONE_ID){
         try{
           const removed=await fetch("https://api.cloudflare.com/client/v4/zones/"+encodeURIComponent(env.CF_ZONE_ID)+"/custom_hostnames/"+encodeURIComponent(hostnameId),{method:"DELETE",headers:{Authorization:"Bearer "+env.CF_API_TOKEN}});
