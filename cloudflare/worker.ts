@@ -19,6 +19,8 @@ interface AssetBinding { fetch(request: Request): Promise<Response>; }
 
 interface KVNamespace {
   get(key: string, type: "arrayBuffer"): Promise<ArrayBuffer | null>;
+  put(key: string, value: ArrayBuffer | ArrayBufferView | string): Promise<void>;
+  delete(key: string): Promise<void>;
 }
 interface Env {
   DB: D1Database;
