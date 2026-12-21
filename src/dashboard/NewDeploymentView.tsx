@@ -26,7 +26,7 @@ async function extractForKv(file: File): Promise<Array<{ path: string; bytes: Ui
     const lower = path.map(part => part.toLowerCase());
     if (lower.some(part => blocked.has(part) || part.startsWith('.env'))) throw new Error('ZIP contains a restricted hidden or credential directory.');
     const base = lower[lower.length - 1];
-    if (['.ds_store','.gitignore','.npmrc','.htaccess','.htpasswd','wrangler.toml','package.json','package-lock.json','id_rsa','id_ed25519'].includes(base) || /\\.(php[0-9]?|phtml|phar|asp|aspx|jsp|jspx|cgi|pl|py|rb|sh|bash|zsh|ps1|bat|cmd|exe|dll|so|dylib|bin|msi|dmg|jar|war|pem|key|crt|p12|pfx)$/i.test(base)) throw new Error('ZIP contains a restricted file type.');
+    if (['.ds_store','.gitignore','.npmrc','.htaccess','.htpasswd','wrangler.toml','package.json','package-lock.json','id_rsa','id_ed25519'].includes(base) || /\.(php[0-9]?|phtml|phar|asp|aspx|jsp|jspx|cgi|pl|py|rb|sh|bash|zsh|ps1|bat|cmd|exe|dll|so|dylib|bin|msi|dmg|jar|war|pem|key|crt|p12|pfx)$/i.test(base)) throw new Error('ZIP contains a restricted file type.');
     const unix = (entry as unknown as { unixPermissions?: number }).unixPermissions;
     if (typeof unix === 'number' && (unix & 0o170000) === 0o120000) throw new Error('Symbolic links are not allowed.');
     const declared = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize || 0;
