@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import JSZip from 'jszip';
 import {
   CheckCircle2,
   Download,
@@ -8,6 +9,65 @@ import {
 import { apiFetch, downloadStarterZip, formatBytes } from '../lib/api.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import type { DeploymentSummary, ProjectSummary } from '../types.ts';
+
+const KV_MAX_TOTAL = 10 * 1024 * 1024;
+const KV_MAX_FILE = 2 * 1024 * 1024;
+const KV_MAX_FILES = 300;
+
+async function extractForKv(file: File): Promise<Array<{ path: string; bytes: Uint8Array }>> {
+  const zip = await JSZip.loadAsync(file, { checkCRC32: true });
+  const entries = Object.entries(zip.files).filter(([, entry]) => !entry.dir);
+  if (!entries.length || entries.length > KV_MAX_FILES) throw new Error(`ZIP must contain between 1 and ${KV_MAX_FILES} files on the free KV tier.`);
+  const names = entries.map(([raw, entry]) => {
+    if (!raw || raw.startsWith('/') || raw.includes('\\\\') || raw.includes('\\0') || /^[a-z]:/i.test(raw)) throw new Error('ZIP contains an unsafe file path.');
+    const path = raw.normalize('NFC').split('/').filter(Boolean);
+    if (!path.length || path.some(part => part === '.' || part === '..' || part.length > 180 || part.includes(':'))) throw new Error('ZIP contains an unsafe file path.');
+    const blocked = new Set(['.git','.svn','.hg','.ssh','.aws','.azure','node_modules','__macosx']);
+    const lower = path.map(part => part.toLowerCase());
+    if (lower.some(part => blocked.has(part) || part.startsWith('.env'))) throw new Error('ZIP contains a restricted hidden or credential directory.');
+    const base = lower[lower.length - 1];
+    if (['.ds_store','.gitignore','.npmrc','.htaccess','.htpasswd','wrangler.toml','package.json','package-lock.json','id_rsa','id_ed25519'].includes(base) || /\\.(php[0-9]?|phtml|phar|asp|aspx|jsp|jspx|cgi|pl|py|rb|sh|bash|zsh|ps1|bat|cmd|exe|dll|so|dylib|bin|msi|dmg|jar|war|pem|key|crt|p12|pfx)$/i.test(base)) throw new Error('ZIP contains a restricted file type.');
+    const unix = (entry as unknown as { unixPermissions?: number }).unixPermissions;
+    if (typeof unix === 'number' && (unix & 0o170000) === 0o120000) throw new Error('Symbolic links are not allowed.');
+    const declared = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize || 0;
+    if (declared > KV_MAX_FILE) throw new Error(`File exceeds 2 MB: ${raw}`);
+    return path.join('/');
+  });
+  const roots = new Set(names.map(path => path.split('/')[0]));
+  let prefix = '';
+  if (!names.some(path => path.toLowerCase() === 'index.html') && roots.size === 1) {
+    const candidate = [...roots][0] + '/';
+    if (names.some(path => path.slice(candidate.length).toLowerCase() === 'index.html')) prefix = candidate;
+  }
+  const normalized = names.map(path => prefix ? path.slice(prefix.length) : path);
+  const folded = normalized.map(path => path.toLowerCase());
+  for (let i = 0; i < folded.length; i++) for (let j = i + 1; j < folded.length; j++) {
+    if (folded[i] === folded[j] || folded[i].startsWith(folded[j] + '/') || folded[j].startsWith(folded[i] + '/')) throw new Error('ZIP contains duplicate or conflicting file paths.');
+  }
+  const result: Array<{ path: string; bytes: Uint8Array }> = [];
+  let total = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const [raw, entry] = entries[i];
+    const path = normalized[i];
+    if (!path) continue;
+    const bytes = await entry.async('uint8array');
+    if (bytes.byteLength > KV_MAX_FILE) throw new Error(`File exceeds 2 MB: ${raw}`);
+    total += bytes.byteLength;
+    if (total > KV_MAX_TOTAL) throw new Error('Expanded website exceeds the 10 MB free KV limit.');
+    result.push({ path: path.toLowerCase() === 'index.html' ? 'index.html' : path, bytes });
+  }
+  if (!result.some(item => item.path === 'index.html')) throw new Error('ZIP must contain index.html at its root or inside one top-level folder.');
+  return result;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
 
 function slugify(input: string): string {
   return input
@@ -40,6 +100,7 @@ export function NewDeploymentView({
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState('');
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -95,45 +156,53 @@ export function NewDeploymentView({
     }
 
     setSubmitting(true);
+    setUploadProgress('Reading and validating ZIP…');
     try {
-      const uploadHeaders = { 'Content-Type': 'application/zip', 'X-Upload-Size': String(file.size) };
-      if (mode === 'existing') {
-        if (!selectedProjectId) {
-          setError('Choose a target project to deploy into.');
-          setSubmitting(false);
-          return;
-        }
-        const params = new URLSearchParams({ filename: file.name });
-        const res = await apiFetch<{ deployment: DeploymentSummary }>(
-          `/api/projects/${selectedProjectId}/deploy?${params.toString()}`,
-          { method: 'POST', body: file, headers: uploadHeaders }
+      if (mode === 'existing' && !selectedProjectId) throw new Error('Choose a target project to deploy into.');
+      if (mode === 'new' && name.trim().length < 2) throw new Error('Project name must be at least 2 characters.');
+      const files = await extractForKv(file);
+      const totalBytes = files.reduce((sum, item) => sum + item.bytes.byteLength, 0);
+      if (totalBytes > KV_MAX_TOTAL) throw new Error('Expanded website exceeds the 10 MB free KV limit.');
+      setUploadProgress(`Preparing ${files.length} files…`);
+      const startBody = {
+        projectId: mode === 'existing' ? selectedProjectId : undefined,
+        name: mode === 'new' ? name.trim() : undefined,
+        slug: mode === 'new' ? (slug.trim() || slugify(name)) : undefined,
+        description: mode === 'new' ? description.trim() : undefined,
+        spaFallback,
+        filename: file.name,
+        archiveBytes: file.size,
+        fileCount: files.length,
+        totalBytes,
+      };
+      const started = await apiFetch<{ project: ProjectSummary; deployment: { id: string; version: number } }>(
+        '/api/kv-deployments/start',
+        { method: 'POST', body: JSON.stringify(startBody), headers: { 'Content-Type': 'application/json' } }
+      );
+      for (let i = 0; i < files.length; i++) {
+        const item = files[i];
+        setUploadProgress(`Uploading file ${i + 1} of ${files.length}…`);
+        await apiFetch<{ uploaded: boolean }>(
+          `/api/kv-deployments/${started.deployment.id}/files`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({ path: item.path, contentBase64: bytesToBase64(item.bytes) }),
+            headers: { 'Content-Type': 'application/json' },
+          }
         );
-        onNotify('success', `Deployment v${res.deployment.version} queued for processing.`);
-        onDeployed(res.deployment.id);
-      } else {
-        if (name.trim().length < 2) {
-          setError('Project name must be at least 2 characters.');
-          setSubmitting(false);
-          return;
-        }
-        const params = new URLSearchParams({
-          name: name.trim(),
-          slug: slug.trim() || slugify(name),
-          description: description.trim(),
-          spaFallback: String(spaFallback),
-          filename: file.name,
-        });
-        const res = await apiFetch<{ project: ProjectSummary; deployment: DeploymentSummary }>(
-          `/api/projects/create-and-deploy?${params.toString()}`,
-          { method: 'POST', body: file, headers: uploadHeaders }
-        );
-        onNotify('success', `Created "${res.project.name}" and queued deployment v${res.deployment.version}.`);
-        onDeployed(res.deployment.id);
       }
+      setUploadProgress('Verifying files and publishing…');
+      const published = await apiFetch<{ deployment: DeploymentSummary }>(
+        `/api/kv-deployments/${started.deployment.id}/publish`,
+        { method: 'POST' }
+      );
+      onNotify('success', `Published ${started.project.name} version ${published.deployment.version}.`);
+      onDeployed(published.deployment.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed. Please verify the archive and retry.');
+      setError(err instanceof Error ? err.message : 'Deployment failed. Please verify the archive and retry.');
     } finally {
       setSubmitting(false);
+      setUploadProgress('');
     }
   };
 
@@ -382,7 +451,7 @@ export function NewDeploymentView({
           disabled={submitting}
           className="px-7 py-3.5 rounded-full bg-[#100C20] text-[#FCFCFC] text-[14px] font-medium hover:bg-[#F8EC9E] hover:text-[#100C20] transition-colors disabled:opacity-60 cursor-pointer"
         >
-          {submitting ? 'Uploading & queuing...' : 'Start Deployment'}
+          {submitting ? (uploadProgress || 'Publishing…') : 'Start Deployment'}
         </button>
       </form>
     </div>
