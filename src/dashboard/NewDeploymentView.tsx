@@ -133,7 +133,7 @@ export function NewDeploymentView({
       setError('Please upload a standard .zip archive containing your static website files.');
       return;
     }
-    const maxBytes = plan?.maxUploadBytes || config?.maxUploadBytesDefault || 25 * 1024 * 1024;
+    const maxBytes = Math.min(25 * 1024 * 1024, plan?.maxUploadBytes || config?.maxUploadBytesDefault || 25 * 1024 * 1024);
     if (incoming.size > maxBytes) {
       setError(`Selected file (${formatBytes(incoming.size)}) exceeds the ${formatBytes(maxBytes)} limit.`);
       return;
@@ -297,7 +297,7 @@ export function NewDeploymentView({
                   Drop your website .zip archive here
                 </div>
                 <p className="text-[13.5px] text-[#5D5B66] max-w-md mx-auto">
-                  Supports HTML, CSS, JS, images, fonts, JSON, and built Vite/React/Astro/Next.js exports. Max {formatBytes(plan?.maxUploadBytes || config?.maxUploadBytesDefault || 25 * 1024 * 1024)}.
+                  Supports HTML, CSS, JS, images and fonts. Free KV staging: up to 90 files and 25 MB expanded size. Max ZIP {formatBytes(Math.min(25 * 1024 * 1024, plan?.maxUploadBytes || config?.maxUploadBytesDefault || 25 * 1024 * 1024))}.
                 </p>
               </div>
             )}
