@@ -157,6 +157,7 @@ export function NewDeploymentView({
 
     setSubmitting(true);
     setUploadProgress('Reading and validating ZIP…');
+    let activeDeploymentId: string | null = null;
     try {
       if (mode === 'existing' && !selectedProjectId) throw new Error('Choose a target project to deploy into.');
       if (mode === 'new' && name.trim().length < 2) throw new Error('Project name must be at least 2 characters.');
@@ -179,6 +180,7 @@ export function NewDeploymentView({
         '/api/kv-deployments/start',
         { method: 'POST', body: JSON.stringify(startBody), headers: { 'Content-Type': 'application/json' } }
       );
+      activeDeploymentId = started.deployment.id;
       for (let i = 0; i < files.length; i++) {
         const item = files[i];
         setUploadProgress(`Uploading file ${i + 1} of ${files.length}…`);
@@ -199,6 +201,9 @@ export function NewDeploymentView({
       onNotify('success', `Published ${started.project.name} version ${published.deployment.version}.`);
       onDeployed(published.deployment.id);
     } catch (err) {
+      if (activeDeploymentId) {
+        try { await apiFetch(`/api/kv-deployments/${activeDeploymentId}`, { method: 'DELETE' }); } catch { /* published or already cleaned up */ }
+      }
       setError(err instanceof Error ? err.message : 'Deployment failed. Please verify the archive and retry.');
     } finally {
       setSubmitting(false);
