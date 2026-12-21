@@ -123,10 +123,16 @@ export async function handleKvDeploymentRequest(request:Request,env:Env):Promise
     if(existing)return json({error:"Duplicate file path."},409);
     const count=await env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE deployment_id=?").bind(deployment.id).first<{count:number;bytes:number}>();
     if((count?.count||0)>=Number(data.expectedFileCount)||((count?.bytes||0)+bytes.byteLength)>Number(data.expectedTotalBytes))return json({error:"Uploaded files exceed the declared deployment size or file count."},413);
-    const key=`sites/${deployment.user_id}/${deployment.project_id}/${deployment.id}/${filePath}`;
-    try{await env.SITES_KV.put(key,bytes);}catch{return json({error:"Cloudflare KV write failed. Please retry this file."},503);}
-    await env.DB.prepare("INSERT INTO deployment_files (id,deployment_id,project_id,user_id,object_key,file_path,size,data_json) VALUES (?,?,?,?,?,?,?,?)")
-      .bind(makeId("file"),deployment.id,deployment.project_id,deployment.user_id,key,filePath,bytes.byteLength,JSON.stringify({contentType:mime(filePath)})).run();
+    const key=`sites/${deployment.user_id}/${deployment.project_id}/${deployment.id}/${makeId("obj")}`;
+    if(new TextEncoder().encode(key).byteLength>512)return json({error:"Generated KV object key is too long."},400);
+    try{
+      await env.SITES_KV.put(key,bytes);
+      await env.DB.prepare("INSERT INTO deployment_files (id,deployment_id,project_id,user_id,object_key,file_path,size,data_json) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(makeId("file"),deployment.id,deployment.project_id,deployment.user_id,key,filePath,bytes.byteLength,JSON.stringify({contentType:mime(filePath)})).run();
+    }catch{
+      try{await env.SITES_KV.delete(key);}catch{}
+      return json({error:"Could not save the file metadata in D1. Please retry this file."},503);
+    }
     return json({uploaded:true,path:filePath,bytes:bytes.byteLength});
   }
 
