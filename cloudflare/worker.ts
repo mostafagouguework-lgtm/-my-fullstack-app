@@ -1,24 +1,15 @@
 import type { D1Database } from "./db";
 import { handleAuthRequest } from "./auth";
-import { handleDeploymentRequest, runDeploymentQueue } from "./deployments";
+import { handleKVDeploymentRequest } from "./kv-deployments";
 import { handleProjectApi } from "./projects";
 
-interface R2ObjectBody {
-  body: ReadableStream<Uint8Array>;
-  arrayBuffer(): Promise<ArrayBuffer>;
-  httpMetadata?: { contentType?: string; cacheControl?: string };
-  size: number;
-}
-interface R2Bucket {
-  get(key: string): Promise<R2ObjectBody | null>;
-  put(key: string, value: ArrayBuffer | ArrayBufferView | ReadableStream, options?: { httpMetadata?: { contentType?: string; cacheControl?: string } }): Promise<unknown>;
-  delete(key: string | string[]): Promise<void>;
-}
+interface KVResult { value: ArrayBuffer | null; metadata: Record<string, unknown> | null; }
+interface KVNamespace { getWithMetadata(key: string, options?: { type?: "arrayBuffer" }): Promise<KVResult>; delete(key: string | string[]): Promise<void>; }
 interface AssetBinding { fetch(request: Request): Promise<Response>; }
 
 interface Env {
   DB: D1Database;
-  SITES: R2Bucket;
+  SITE_FILES: KVNamespace;
   ASSETS: AssetBinding;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
@@ -105,16 +96,16 @@ async function servePublishedSite(request: Request, env: Env, slug: string, rawP
   }
   if (!file) return notFound();
 
-  const object = await env.SITES.get(file.object_key);
-  if (!object) return new Response("Published asset is missing from object storage.", { status: 502 });
-
+  const stored = await env.SITE_FILES.getWithMetadata(file.object_key, { type: "arrayBuffer" });
+  if (!stored.value) return new Response("Published asset is missing from KV storage.", { status: 502 });
   let fileData: { contentType?: string } = {};
-  try { fileData = JSON.parse(file.data_json); } catch { /* use binary fallback */ }
-  const contentType = object.httpMetadata?.contentType || fileData.contentType || "application/octet-stream";
+  try { fileData = JSON.parse(file.data_json); } catch { /* use metadata fallback */ }
+  const metadataType = typeof stored.metadata?.contentType === "string" ? stored.metadata.contentType : undefined;
+  const contentType = metadataType || fileData.contentType || "application/octet-stream";
   const headers = securityHeaders(new Headers(), contentType, contentType.startsWith("text/html"));
-  headers.set("Content-Length", String(object.size));
+  headers.set("Content-Length", String(stored.value.byteLength));
   if (request.method === "HEAD") return new Response(null, { status: 200, headers });
-  return new Response(object.body, { status: 200, headers });
+  return new Response(stored.value, { status: 200, headers });
 }
 
 export default {
@@ -138,7 +129,7 @@ export default {
     }
     const authResponse = await handleAuthRequest(request, env);
     if (authResponse) return authResponse;
-    const deploymentResponse = await handleDeploymentRequest(request, env);
+    const deploymentResponse = await handleKVDeploymentRequest(request, env);
     if (deploymentResponse) return deploymentResponse;
     const projectResponse = await handleProjectApi(request, env);
     if (projectResponse) return projectResponse;
@@ -190,9 +181,5 @@ export default {
       });
     }
     return env.ASSETS.fetch(request);
-  },
-
-  async scheduled(_event: unknown, env: Env): Promise<void> {
-    await runDeploymentQueue(env);
   },
 };
