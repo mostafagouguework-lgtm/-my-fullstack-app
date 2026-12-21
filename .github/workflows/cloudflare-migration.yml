@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - cloudflare-migration
+      - cloudflare-kv-staging
   pull_request:
     branches:
       - cloudflare-migration
