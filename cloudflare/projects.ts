@@ -2,7 +2,7 @@ import type { D1Database } from "./db";
 import { getSessionUser, type AuthUser, verifyPassword, hashPassword } from "./auth";
 import { cancelQueuedDeploymentJob } from "./deployment-queue";
 
-interface KVNamespace { delete(keys:string|string[]):Promise<void>; }
+interface KVNamespace { delete(key:string):Promise<void>; }
 interface Env {
   DB: D1Database; SITE_FILES:KVNamespace;
   CF_API_TOKEN?: string; CF_ZONE_ID?: string; CF_CUSTOM_HOSTNAME_TARGET?: string; ADMIN_PASSCODE_SHA256?: string; RESEND_API_KEY?: string; EMAIL_FROM?: string;
@@ -511,7 +511,7 @@ export async function handleProjectApi(request:Request,env:Env):Promise<Response
     const files=await env.DB.prepare("SELECT object_key FROM deployment_files WHERE project_id=?").bind(project.id).all<{object_key:string}>();
     const archives=await env.DB.prepare("SELECT archive_object_key AS object_key FROM deployment_jobs WHERE deployment_id IN (SELECT id FROM deployments WHERE project_id=?)").bind(project.id).all<{object_key:string}>();
     const keys=[...(files.results||[]),...(archives.results||[])].map(x=>x.object_key);
-    try{for(let i=0;i<keys.length;i+=1000)await env.SITE_FILES.delete(keys.slice(i,i+1000));}
+    try{for(const key of keys)await env.SITE_FILES.delete(key);}
     catch{return json({error:"Storage cleanup failed. The project was not deleted; please retry."},502);}
     await env.DB.prepare("DELETE FROM projects WHERE id=?").bind(project.id).run();
     return json({ok:true});
