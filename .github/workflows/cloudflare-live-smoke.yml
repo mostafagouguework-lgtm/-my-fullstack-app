@@ -1,4 +1,5 @@
 name: Cloudflare staging live smoke test
+# Staging-only live smoke workflow; push trigger can run it without workflow_dispatch.
 
 on:
   push:
