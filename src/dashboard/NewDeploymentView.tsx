@@ -19,7 +19,7 @@ async function extractForKv(file: File): Promise<Array<{ path: string; bytes: Ui
   const entries = Object.entries(zip.files).filter(([, entry]) => !entry.dir);
   if (!entries.length || entries.length > KV_MAX_FILES) throw new Error(`ZIP must contain between 1 and ${KV_MAX_FILES} files on the free KV tier.`);
   const names = entries.map(([raw, entry]) => {
-    if (!raw || raw.startsWith('/') || raw.includes('\\\\') || raw.includes('\\0') || /^[a-z]:/i.test(raw)) throw new Error('ZIP contains an unsafe file path.');
+    if (!raw || raw.startsWith('/') || raw.includes('\\') || raw.includes('\0') || /^[a-z]:/i.test(raw)) throw new Error('ZIP contains an unsafe file path.');
     const path = raw.normalize('NFC').split('/').filter(Boolean);
     if (!path.length || path.some(part => part === '.' || part === '..' || part.length > 180 || part.includes(':'))) throw new Error('ZIP contains an unsafe file path.');
     const blocked = new Set(['.git','.svn','.hg','.ssh','.aws','.azure','node_modules','__macosx']);
