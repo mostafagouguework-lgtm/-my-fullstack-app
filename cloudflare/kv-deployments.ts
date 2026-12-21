@@ -65,7 +65,8 @@ export async function handleKvDeploymentRequest(request:Request,env:Env):Promise
   const start=path==="/api/kv-deployments/start"&&request.method==="POST";
   const fileMatch=path.match(/^\/api\/kv-deployments\/([^/]+)\/files$/);
   const publishMatch=path.match(/^\/api\/kv-deployments\/([^/]+)\/publish$/);
-  if(!start&&!(fileMatch&&request.method==="PUT")&&!(publishMatch&&request.method==="POST"))return null;
+  const abortMatch=path.match(/^\/api\/kv-deployments\/([^/]+)$/);
+  if(!start&&!(fileMatch&&request.method==="PUT")&&!(publishMatch&&request.method==="POST")&&!(abortMatch&&request.method==="DELETE"))return null;
   const user=await currentUser(request,env.DB);
   if(!user)return json({error:"Authentication required."},401);
   const origin=request.headers.get("origin");
@@ -104,9 +105,27 @@ export async function handleKvDeploymentRequest(request:Request,env:Env):Promise
     if((usage?.bytes||0)+totalBytes>storageLimit)return json({error:"Account storage quota would be exceeded."},403);
     const maxVersion=await env.DB.prepare("SELECT COALESCE(MAX(version),0) AS version FROM deployments WHERE project_id=?").bind(project.id).first<{version:number}>();
     const version=(maxVersion?.version||0)+1,now=new Date().toISOString(),deploymentId=makeId("dep");
-    const data={publicUrl:null,versionUrl:null,sourceFileName:String(body.filename||"site.zip").slice(0,180),sourceArchiveBytes:Number(body.archiveBytes)||0,fileCount:0,storageSize:0,expectedFileCount:fileCount,expectedTotalBytes:totalBytes,errorMessage:null,logs:[{timestamp:now,level:"info",stage:"uploading",message:"Uploading validated files directly to Cloudflare KV."}],createdAt:now,startedAt:now,publishedAt:null,finishedAt:null};
+    const data={publicUrl:null,versionUrl:null,sourceFileName:String(body.filename||"site.zip").slice(0,180),sourceArchiveBytes:Number(body.archiveBytes)||0,fileCount:0,storageSize:0,expectedFileCount:fileCount,expectedTotalBytes:totalBytes,createdProject:!body.projectId,errorMessage:null,logs:[{timestamp:now,level:"info",stage:"uploading",message:"Uploading validated files directly to Cloudflare KV."}],createdAt:now,startedAt:now,publishedAt:null,finishedAt:null};
     await env.DB.prepare("INSERT INTO deployments (id,project_id,user_id,version,status,created_at,data_json) VALUES (?,?,?,?,?,?,?)").bind(deploymentId,project.id,user.id,version,"uploading",now,JSON.stringify(data)).run();
     return json({project:{id:project.id,name:parse<Record<string,unknown>>(project.data_json,{}).name||project.slug,slug:project.slug},deployment:{id:deploymentId,projectId:project.id,version,status:"uploading"}},201);
+  }
+
+  if(abortMatch&&request.method==="DELETE") {
+    const deployment=await env.DB.prepare("SELECT id,project_id,user_id,status,data_json FROM deployments WHERE id=?").bind(abortMatch[1]).first<DeploymentRow>();
+    if(!deployment||(deployment.user_id!==user.id&&user.role!=="admin"))return json({error:"Deployment not found."},404);
+    if(deployment.status!=="uploading")return json({error:"Only an unfinished upload can be cancelled."},409);
+    const data=parse<Record<string,unknown>>(deployment.data_json,{});
+    const rows=await env.DB.prepare("SELECT object_key FROM deployment_files WHERE deployment_id=?").bind(deployment.id).all<{object_key:string}>();
+    await Promise.all((rows.results||[]).map(row=>env.SITES_KV.delete(row.object_key).catch(()=>undefined)));
+    await env.DB.prepare("DELETE FROM deployment_files WHERE deployment_id=?").bind(deployment.id).run();
+    if(data.createdProject===true) {
+      await env.DB.prepare("DELETE FROM projects WHERE id=? AND user_id=? AND production_deployment_id IS NULL").bind(deployment.project_id,deployment.user_id).run();
+    } else {
+      const now=new Date().toISOString();
+      const failed={...data,errorMessage:"Upload cancelled before publication.",finishedAt:now};
+      await env.DB.prepare("UPDATE deployments SET status='failed',data_json=? WHERE id=? AND status='uploading'").bind(JSON.stringify(failed),deployment.id).run();
+    }
+    return json({cancelled:true});
   }
 
   if(fileMatch) {
