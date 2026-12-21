@@ -119,8 +119,13 @@ export async function handleKvDeploymentRequest(request:Request,env:Env):Promise
     if(!filePath)return json({error:"Unsafe or restricted file path."},400);
     let bytes:Uint8Array;try{bytes=fromBase64(String(body.contentBase64||""));}catch(e){return json({error:e instanceof Error?e.message:"Invalid file content."},413);}
     if(bytes.byteLength>MAX_FILE_BYTES)return json({error:"A single file cannot exceed 2 MB on the free KV deployment path."},413);
-    const existing=await env.DB.prepare("SELECT id FROM deployment_files WHERE deployment_id=? AND file_path=?").bind(deployment.id,filePath).first<{id:string}>();
-    if(existing)return json({error:"Duplicate file path."},409);
+    const priorFiles=await env.DB.prepare("SELECT file_path FROM deployment_files WHERE deployment_id=?").bind(deployment.id).all<{file_path:string}>();
+    const foldedPath=filePath.toLowerCase();
+    const collision=(priorFiles.results||[]).some(row=>{
+      const prior=row.file_path.toLowerCase();
+      return prior===foldedPath||prior.startsWith(foldedPath+"/")||foldedPath.startsWith(prior+"/");
+    });
+    if(collision)return json({error:"Duplicate or conflicting file path."},409);
     const count=await env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE deployment_id=?").bind(deployment.id).first<{count:number;bytes:number}>();
     if((count?.count||0)>=Number(data.expectedFileCount)||((count?.bytes||0)+bytes.byteLength)>Number(data.expectedTotalBytes))return json({error:"Uploaded files exceed the declared deployment size or file count."},413);
     const key=`sites/${deployment.user_id}/${deployment.project_id}/${deployment.id}/${makeId("obj")}`;
