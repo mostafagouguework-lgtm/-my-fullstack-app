@@ -24,15 +24,15 @@ function slugify(input: string): string {
 async function extractArchiveForKV(file: File): Promise<Array<{ path: string; base64: string; size: number }>> {
   const zip = await JSZip.loadAsync(file, { checkCRC32: true });
   const entries = Object.entries(zip.files).filter(([, entry]) => !entry.dir);
-  if (!entries.length || entries.length > 100) throw new Error('The free KV tier supports 1–100 files per deployment.');
+  if (!entries.length || entries.length > 90) throw new Error('The free KV tier supports 1–90 files per deployment.');
   const clean = (raw: string) => {
-    if (!raw || raw.startsWith('/') || raw.includes('\\\\') || raw.includes('\\0') || /^[a-z]:/i.test(raw)) return null;
+    if (!raw || raw.startsWith('/') || raw.includes('\\') || raw.includes('\0') || /^[a-z]:/i.test(raw)) return null;
     const parts = raw.normalize('NFC').split('/').filter(Boolean);
     const blocked = ['.git', '.svn', '.hg', '.ssh', '.aws', '.azure', '__macosx', 'node_modules'];
     if (!parts.length || parts.some((part) => part === '.' || part === '..' || part.includes(':') || part.length > 180 || blocked.includes(part.toLowerCase()) || part.toLowerCase().startsWith('.env'))) return null;
     const base = parts[parts.length - 1].toLowerCase();
     if (base === '.ds_store' || base.startsWith('.env') || ['.gitignore', '.npmrc', '.htaccess', '.htpasswd', 'wrangler.toml', 'package.json', 'package-lock.json', 'id_rsa', 'id_ed25519'].includes(base)) return null;
-    if (/\\.(php|phtml|asp|aspx|jsp|cgi|py|rb|sh|ps1|exe|dll|so|pem|key|crt|p12|pfx)$/i.test(base)) return null;
+    if (/\.(php|phtml|asp|aspx|jsp|cgi|py|rb|sh|ps1|exe|dll|so|pem|key|crt|p12|pfx)$/i.test(base)) return null;
     return parts.join('/');
   };
   const normalized = entries.map(([raw, entry]) => {
