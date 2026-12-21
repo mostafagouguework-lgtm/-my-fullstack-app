@@ -1,4 +1,4 @@
-name = "gog-deploy"
+name = "gog-deploy-staging"
 main = "cloudflare/worker.ts"
 compatibility_date = "2026-12-20"
 
@@ -9,16 +9,14 @@ not_found_handling = "single-page-application"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "gog-deploy"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_name = "gog-deploy-staging"
+database_id = "929f60ce-d77a-4afc-9b20-c5852bdec4a6"
 migrations_dir = "migrations"
 
-[[r2_buckets]]
-binding = "SITES"
-bucket_name = "gog-deploy-sites"
+[[kv_namespaces]]
+binding = "SITES_KV"
+id = "a69e96d289c64a09b8006549db5985fa"
 
 [observability]
 enabled = true
 
-[triggers]
-crons = ["* * * * *"]
