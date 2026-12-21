@@ -1,6 +1,7 @@
 import type { D1Database } from "./db";
 import { handleAuthRequest } from "./auth";
 import { handleDeploymentRequest, runDeploymentQueue } from "./deployments";
+import { handleKvDeploymentRequest } from "./kv-deployments";
 import { handleProjectApi } from "./projects";
 
 interface R2ObjectBody {
@@ -16,8 +17,12 @@ interface R2Bucket {
 }
 interface AssetBinding { fetch(request: Request): Promise<Response>; }
 
+interface KVNamespace {
+  get(key: string, type: "arrayBuffer"): Promise<ArrayBuffer | null>;
+}
 interface Env {
   DB: D1Database;
+  SITES_KV: KVNamespace;
   SITES: R2Bucket;
   ASSETS: AssetBinding;
   RESEND_API_KEY?: string;
@@ -105,16 +110,16 @@ async function servePublishedSite(request: Request, env: Env, slug: string, rawP
   }
   if (!file) return notFound();
 
-  const object = await env.SITES.get(file.object_key);
-  if (!object) return new Response("Published asset is missing from object storage.", { status: 502 });
+  const bytes = await env.SITES_KV.get(file.object_key, "arrayBuffer");
+  if (!bytes) return new Response("Published asset is missing from Cloudflare KV.", { status: 502 });
 
   let fileData: { contentType?: string } = {};
   try { fileData = JSON.parse(file.data_json); } catch { /* use binary fallback */ }
-  const contentType = object.httpMetadata?.contentType || fileData.contentType || "application/octet-stream";
+  const contentType = fileData.contentType || "application/octet-stream";
   const headers = securityHeaders(new Headers(), contentType, contentType.startsWith("text/html"));
-  headers.set("Content-Length", String(object.size));
+  headers.set("Content-Length", String(bytes.byteLength));
   if (request.method === "HEAD") return new Response(null, { status: 200, headers });
-  return new Response(object.body, { status: 200, headers });
+  return new Response(bytes, { status: 200, headers });
 }
 
 export default {
@@ -138,6 +143,8 @@ export default {
     }
     const authResponse = await handleAuthRequest(request, env);
     if (authResponse) return authResponse;
+    const kvDeploymentResponse = await handleKvDeploymentRequest(request, env);
+    if (kvDeploymentResponse) return kvDeploymentResponse;
     const deploymentResponse = await handleDeploymentRequest(request, env);
     if (deploymentResponse) return deploymentResponse;
     const projectResponse = await handleProjectApi(request, env);
