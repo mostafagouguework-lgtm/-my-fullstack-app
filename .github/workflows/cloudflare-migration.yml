@@ -54,6 +54,14 @@ jobs:
           const worker = readFileSync('cloudflare/worker.ts', 'utf8');
           const queue = readFileSync('cloudflare/deployment-queue.ts', 'utf8');
           const deployments = readFileSync('cloudflare/deployments.ts', 'utf8');
+          const kvDeployments = readFileSync('cloudflare/kv-deployments.ts', 'utf8');
+          const uploader = readFileSync('src/dashboard/NewDeploymentView.tsx', 'utf8');
+          const kvWrangler = readFileSync('wrangler.kv-staging.toml', 'utf8');
+          if (!worker.includes('handleKVDeploymentRequest') || worker.includes('env.SITES')) throw new Error('KV staging Worker must use the KV deployment path and no R2 binding.');
+          if (!kvDeployments.includes('SITE_FILES.put') || !kvDeployments.includes('SITE_FILES.delete')) throw new Error('KV deployment storage and cleanup paths are required.');
+          if (!uploader.includes('extractArchiveForKV') || !uploader.includes('deploy-kv')) throw new Error('ZIP archives must be extracted in the browser and sent to the KV API.');
+          if (!kvWrangler.includes('binding = "SITE_FILES"') || kvWrangler.includes('r2_buckets')) throw new Error('KV staging config must bind KV and must not require R2.');
+
           if (!deployments.includes('Math.min(100*1024*1024, Math.max(1, Number(plan.maxUploadBytes')) throw new Error('Deployment upload limits must honor plan quotas up to 100 MB.');
           const requiredPrefixes = ['/api/projects', '/api/deployments', '/api/dashboard/overview', '/api/admin', '/api/team', '/api/settings', '/api/notifications', '/api/domains'];
           for (const prefix of requiredPrefixes) {
