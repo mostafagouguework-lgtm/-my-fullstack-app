@@ -100,7 +100,7 @@ export async function handleKvDeploymentRequest(request:Request,env:Env):Promise
       project={id:projectId,user_id:user.id,slug,production_deployment_id:null,data_json:JSON.stringify(data)};
     }
     const usage=await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS bytes FROM deployment_files WHERE user_id=?").bind(user.id).first<{bytes:number}>();
-    const storageLimit=Math.min(MAX_TOTAL_BYTES,Number(plan.storageLimitBytes||MAX_TOTAL_BYTES));
+    const storageLimit=Math.max(MAX_TOTAL_BYTES,Number(plan.storageLimitBytes||100*1024*1024));
     if((usage?.bytes||0)+totalBytes>storageLimit)return json({error:"Account storage quota would be exceeded."},403);
     const maxVersion=await env.DB.prepare("SELECT COALESCE(MAX(version),0) AS version FROM deployments WHERE project_id=?").bind(project.id).first<{version:number}>();
     const version=(maxVersion?.version||0)+1,now=new Date().toISOString(),deploymentId=makeId("dep");
