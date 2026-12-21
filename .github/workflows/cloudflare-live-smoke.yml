@@ -24,14 +24,10 @@ jobs:
           npm run build
       - name: Require isolated staging resources
         env:
-          DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
-          DB_ID: ${{ secrets.CF_STAGING_D1_DATABASE_ID }}
-          BUCKET: ${{ secrets.CF_STAGING_R2_BUCKET }}
           API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          test "$DB_NAME" = "gog-deploy-staging"
-          test -n "$DB_ID" && test -n "$BUCKET" && test -n "$API_TOKEN" && test -n "$ACCOUNT_ID"
+          test -n "$API_TOKEN" && test -n "$ACCOUNT_ID"
       - name: Configure Wrangler credentials
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -41,9 +37,6 @@ jobs:
           echo "CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_ACCOUNT_ID" >> "$GITHUB_ENV"
       - name: Generate isolated staging Worker configuration
         env:
-          DB_ID: ${{ secrets.CF_STAGING_D1_DATABASE_ID }}
-          DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
-          BUCKET: ${{ secrets.CF_STAGING_R2_BUCKET }}
           ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           cat > wrangler.staging.toml <<EOF
@@ -60,26 +53,22 @@ jobs:
 
           [[d1_databases]]
           binding = "DB"
-          database_name = "$DB_NAME"
-          database_id = "$DB_ID"
+          database_name = "gog-deploy-staging"
+          database_id = "929f60ce-d77a-4afc-9b20-c5852bdec4a6"
           migrations_dir = "migrations"
 
-          [[r2_buckets]]
-          binding = "SITES"
-          bucket_name = "$BUCKET"
+          [[kv_namespaces]]
+          binding = "SITES_KV"
+          id = "a69e96d289c64a09b8006549db5985fa"
 
           [observability]
           enabled = true
 
-          [triggers]
-          crons = ["* * * * *"]
           EOF
       - name: Apply migrations to staging D1
-        env:
-          DB_NAME: ${{ secrets.CF_STAGING_D1_DATABASE_NAME }}
         run: |
-          npx wrangler d1 migrations apply "$DB_NAME" --remote --config wrangler.staging.toml
-          npx wrangler d1 execute "$DB_NAME" --remote --config wrangler.staging.toml --command "SELECT COUNT(*) AS plans FROM plans;"
+          npx wrangler d1 migrations apply "gog-deploy-staging" --remote --config wrangler.staging.toml
+          npx wrangler d1 execute "gog-deploy-staging" --remote --config wrangler.staging.toml --command "SELECT COUNT(*) AS plans FROM plans;"
       - name: Deploy Worker and resolve workers.dev URL
         env:
           ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -87,9 +76,12 @@ jobs:
         run: |
           npx wrangler deploy --config wrangler.staging.toml
           SUBDOMAIN=$(curl -fsS -H "Authorization: Bearer $API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" | jq -r '.result.subdomain')
-          test -n "$SUBDOMAIN" && test "$SUBDOMAIN" != "null"
+          if [ -z "$SUBDOMAIN" ] || [ "$SUBDOMAIN" = "null" ]; then
+            echo "A workers.dev subdomain must be initialized in Cloudflare Dashboard before the live smoke test." >&2
+            exit 1
+          fi
           echo "WORKER_URL=https://gog-deploy-staging.$SUBDOMAIN.workers.dev" >> "$GITHUB_ENV"
-      - name: Verify live Worker, D1 registration, R2 ZIP publish, and site serving
+      - name: Verify live Worker, D1 registration, KV file upload, and site serving
         run: |
           set -euo pipefail
           BASE="${WORKER_URL%/}"
@@ -106,17 +98,19 @@ jobs:
           unzip -t /tmp/gog-starter-site.zip >/dev/null
           ADMIN_STATUS=$(curl -sS -o /tmp/gog-admin-response.json -w '%{http_code}' -b /tmp/gog-cookies.txt "$BASE/api/admin/overview")
           test "$ADMIN_STATUS" = "403"
-          mkdir -p /tmp/gog-site
-          printf '<!doctype html><title>GOG Cloudflare smoke</title><h1>R2 publish OK</h1>' > /tmp/gog-site/index.html
-          (cd /tmp/gog-site && zip -q /tmp/gog-site.zip index.html)
+          HTML='<!doctype html><title>GOG Cloudflare smoke</title><h1>KV publish OK</h1>'
+          HTML_BYTES=$(printf '%s' "$HTML" | wc -c | tr -d ' ')
+          HTML_B64=$(printf '%s' "$HTML" | base64 -w0)
           SLUG="gog-smoke-${GITHUB_RUN_ID}"
-          curl -fsS -b /tmp/gog-cookies.txt -H "Origin: $BASE" -H "Content-Type: application/zip" \
-            --data-binary "@/tmp/gog-site.zip" \
-            "$BASE/api/projects/create-and-deploy?name=Cloudflare%20Smoke&slug=$SLUG&filename=site.zip" | jq -e '.deployment.id'
-          FOUND=0
-          for attempt in $(seq 1 24); do
-            if curl -fsS "$BASE/sites/$SLUG/" | grep -q 'R2 publish OK'; then FOUND=1; break; fi
-            sleep 10
-          done
-          test "$FOUND" -eq 1
-          echo "Live Worker + D1 auth + scheduled ZIP processing + R2 publish/read passed."
+          START=$(curl -fsS -b /tmp/gog-cookies.txt -H "Origin: $BASE" -H 'Content-Type: application/json' \
+            -d "{\"name\":\"Cloudflare Smoke\",\"slug\":\"$SLUG\",\"filename\":\"smoke.zip\",\"archiveBytes\":0,\"fileCount\":1,\"totalBytes\":$HTML_BYTES}" \
+            "$BASE/api/kv-deployments/start")
+          DEPLOY_ID=$(printf '%s' "$START" | jq -r '.deployment.id')
+          test -n "$DEPLOY_ID" && test "$DEPLOY_ID" != "null"
+          curl -fsS -b /tmp/gog-cookies.txt -H "Origin: $BASE" -H 'Content-Type: application/json' -X PUT \
+            -d "{\"path\":\"index.html\",\"contentBase64\":\"$HTML_B64\"}" \
+            "$BASE/api/kv-deployments/$DEPLOY_ID/files" | jq -e '.uploaded == true'
+          curl -fsS -b /tmp/gog-cookies.txt -H "Origin: $BASE" -H 'Content-Type: application/json' -X POST \
+            "$BASE/api/kv-deployments/$DEPLOY_ID/publish" | jq -e '.deployment.status == "published"'
+          curl -fsS "$BASE/sites/$SLUG/" | grep -q 'KV publish OK'
+          echo "Live Worker + D1 auth + direct KV file upload + publish + public site read passed."
