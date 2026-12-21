@@ -1,0 +1,21 @@
+name = "gog-deploy-kv-staging"
+main = "cloudflare/worker.ts"
+compatibility_date = "2026-12-20"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gog-deploy-staging"
+database_id = "929f60ce-d77a-4afc-9b20-c5852bdec4a6"
+migrations_dir = "migrations"
+
+[[kv_namespaces]]
+binding = "SITE_FILES"
+id = "a69e96d289c64a09b8006549db5985fa"
+
+[observability]
+enabled = true
