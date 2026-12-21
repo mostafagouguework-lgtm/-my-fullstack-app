@@ -4,7 +4,7 @@ import { handleKVDeploymentRequest } from "./kv-deployments";
 import { handleProjectApi } from "./projects";
 
 interface KVResult { value: ArrayBuffer | null; metadata: Record<string, unknown> | null; }
-interface KVNamespace { getWithMetadata(key: string, options?: { type?: "arrayBuffer" }): Promise<KVResult>; delete(key: string | string[]): Promise<void>; }
+interface KVNamespace { getWithMetadata(key: string, options?: { type?: "arrayBuffer" }): Promise<KVResult>; put(key: string, value: ArrayBuffer | ArrayBufferView | string, options?: { metadata?: Record<string, unknown> }): Promise<void>; delete(key: string | string[]): Promise<void>; }
 interface AssetBinding { fetch(request: Request): Promise<Response>; }
 
 interface Env {
