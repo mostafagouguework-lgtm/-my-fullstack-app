@@ -434,7 +434,7 @@ export function NewDeploymentView({
           disabled={submitting}
           className="px-7 py-3.5 rounded-full bg-[#100C20] text-[#FCFCFC] text-[14px] font-medium hover:bg-[#F8EC9E] hover:text-[#100C20] transition-colors disabled:opacity-60 cursor-pointer"
         >
-          {submitting ? 'Uploading & queuing...' : 'Start Deployment'}
+          {submitting ? 'Extracting & publishing...' : 'Start Deployment'}
         </button>
       </form>
     </div>
