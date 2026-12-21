@@ -249,6 +249,7 @@ export async function handleDeploymentRequest(request: Request, env: Env): Promi
       "X-Content-Type-Options":"nosniff"
     }});
   }
+  if (!env.SITES) return response({error:"Legacy R2 upload is disabled. Use the direct KV deployment flow."},410);
   const requestOriginHeader = request.headers.get("origin");
   if (requestOriginHeader) {
     try { if (new URL(requestOriginHeader).host !== url.host) return response({error:"Request origin verification failed."},403); }
